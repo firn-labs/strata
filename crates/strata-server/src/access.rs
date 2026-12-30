@@ -17,12 +17,32 @@ use std::collections::HashMap;
 use sqlx::PgConnection;
 use sqlx::types::Json as Jsonb;
 use strata_common::{
-    AccessLevel, AccessList, Actor, DocumentAction, Standing, StatusPolicy, Trustee,
+    AccessLevel, AccessList, Actor, DocumentAction, DocumentStatus, Standing, StatusPolicy, Trustee,
 };
 
 use crate::documents::DocumentRecord;
 use crate::error::ApiError;
 use crate::policy;
+
+/// The facts about a document that decide who may do what with it.
+#[derive(Clone, Copy)]
+pub(crate) struct Governed<'a> {
+    pub owner: &'a str,
+    pub folder: Option<&'a str>,
+    pub access: Option<&'a AccessList>,
+    pub status: DocumentStatus,
+}
+
+impl<'a> From<&'a DocumentRecord> for Governed<'a> {
+    fn from(record: &'a DocumentRecord) -> Self {
+        Self {
+            owner: &record.owner,
+            folder: record.folder.as_deref(),
+            access: record.access.as_ref(),
+            status: record.status,
+        }
+    }
+}
 
 /// The rules in force, from one caller's point of view.
 pub(crate) struct Access<'a> {
@@ -78,18 +98,20 @@ impl<'a> Access<'a> {
     }
 
     /// What the document's place grants the caller.
-    pub fn document_level(&self, record: &DocumentRecord) -> Option<AccessLevel> {
+    pub fn document_level<'d>(&self, document: impl Into<Governed<'d>>) -> Option<AccessLevel> {
+        let record = document.into();
         if record.folder.is_none() && record.owner == self.actor.user {
             return Some(AccessLevel::Manage);
         }
-        match (&record.access, &record.folder) {
+        match (record.access, record.folder) {
             (Some(list), _) => list.level(self.actor),
             (None, Some(folder)) => self.folder_level(folder),
             (None, None) => None,
         }
     }
 
-    pub fn allows(&self, record: &DocumentRecord, action: DocumentAction) -> bool {
+    pub fn allows<'d>(&self, document: impl Into<Governed<'d>>, action: DocumentAction) -> bool {
+        let record = document.into();
         let required = match action {
             DocumentAction::View | DocumentAction::ViewAudit => AccessLevel::View,
             _ => AccessLevel::Edit,

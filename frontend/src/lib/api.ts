@@ -1,4 +1,4 @@
-/** Typed access to the server's API; see docs/access-api.md and docs/content-api.md. */
+/** Typed access to the server's API; see the pages in docs/. */
 
 export type Level = 'view' | 'edit' | 'manage';
 export type Status = 'draft' | 'in_use' | 'archived' | 'deletable';
@@ -28,12 +28,32 @@ export interface Folder {
 	path: string;
 	/** `null`: listed only because something below it is accessible. */
 	level: Level | null;
+	/** The types of documents it takes; empty if it takes anything. */
+	doc_types: string[];
 }
 
 export interface FolderDetails {
 	id: string;
 	path: string;
 	access: AccessList | null;
+	/** `null`: as in the folder above; empty: anything. */
+	doc_types: string[] | null;
+}
+
+export type FieldKind = 'text' | 'number' | 'date' | 'boolean' | 'choice';
+
+export interface Field {
+	/** Key in the document's metadata. */
+	key: string;
+	label: string;
+	kind: FieldKind;
+	required: boolean;
+	options?: string[];
+}
+
+export interface DocumentType {
+	name: string;
+	fields: Field[];
 }
 
 export interface Document {
@@ -55,8 +75,32 @@ export interface Document {
 }
 
 export interface DocumentView extends Document {
+	/** What became of reading the file's text; `null` without a file. */
+	text: 'pending' | 'stored' | 'empty' | 'unsupported' | 'failed' | null;
 	permitted: Action[];
 	manageable: boolean;
+}
+
+export interface SearchHit {
+	id: string;
+	title: string;
+	folder: string | null;
+	doc_type: string | null;
+	status: Status;
+	content_type: string | null;
+	updated_at: string;
+	created_at: string;
+	/** Where the text mentions what was looked for. */
+	snippet: string | null;
+}
+
+export interface SearchCriteria {
+	text?: string;
+	/** See docs/search-api.md. */
+	filter?: string;
+	folder?: string;
+	created_after?: string;
+	created_before?: string;
 }
 
 export interface Version {
@@ -93,10 +137,13 @@ export interface Group {
 export class ApiError extends Error {
 	/** 0 if the server could not be reached. */
 	readonly status: number;
+	/** The rules of a type or folder do not allow this. */
+	readonly unfit: boolean;
 
-	constructor(status: number, message: string) {
+	constructor(status: number, message: string, unfit = false) {
 		super(message);
 		this.status = status;
+		this.unfit = unfit;
 	}
 }
 
@@ -110,13 +157,16 @@ export function whenSignedOut(callback: () => void) {
 
 function failure(status: number, body: string, path: string): ApiError {
 	let message = '';
+	let unfit = false;
 	try {
-		message = JSON.parse(body).error ?? '';
+		const answer = JSON.parse(body);
+		message = answer.error ?? '';
+		unfit = 'fields' in answer || 'doc_types' in answer;
 	} catch {
 		// A proxy answered in place of the server.
 	}
 	if (status === 401 && !path.startsWith('/auth/')) onSignedOut();
-	return new ApiError(status, message);
+	return new ApiError(status, message, unfit);
 }
 
 async function request(
@@ -154,6 +204,14 @@ async function send<T>(method: string, path: string, body?: unknown): Promise<T>
 }
 
 const part = encodeURIComponent;
+
+function query(values: object): string {
+	return new URLSearchParams(
+		Object.entries(values)
+			.filter(([, value]) => value !== undefined && value !== '')
+			.map(([key, value]) => [key, String(value)])
+	).toString();
+}
 
 export const api = {
 	signInOptions: (fetch?: Fetch) =>
@@ -204,6 +262,24 @@ export const api = {
 	setFolderAccess: (id: string, access: AccessList | null) =>
 		send<FolderDetails>('PUT', `/folders/${id}/access`, access),
 
+	/** `null`: as in the folder above; empty: anything. */
+	setFolderTypes: (id: string, types: string[] | null) =>
+		send<FolderDetails>('PUT', `/folders/${id}/doc-types`, types),
+
+	types: (fetch?: Fetch) => get<DocumentType[]>('/document-types', fetch),
+	createType: (type: DocumentType) => send<DocumentType>('POST', '/document-types', type),
+	updateType: (name: string, type: DocumentType) =>
+		send<DocumentType>('PUT', `/document-types/${part(name)}`, type),
+	deleteType: (name: string) => send<void>('DELETE', `/document-types/${part(name)}`),
+
+	search: (criteria: SearchCriteria & { limit: number; offset: number }, fetch?: Fetch) =>
+		get<{ total: number; hits: SearchHit[] }>(`/search?${query(criteria)}`, fetch),
+	years: (criteria: SearchCriteria, fetch?: Fetch) =>
+		get<{ period: string; count: number }[]>(
+			`/search/timeline?${query({ ...criteria, granularity: 'year' })}`,
+			fetch
+		),
+
 	/** The documents filed directly in `folder`, or those outside any folder. */
 	documents: (folder: string | null, fetch?: Fetch) =>
 		get<Document[]>(
@@ -211,8 +287,12 @@ export const api = {
 			fetch
 		),
 	document: (id: string, fetch?: Fetch) => get<DocumentView>(`/documents/${id}`, fetch),
-	createDocument: (title: string, folder: string | null) =>
-		send<Document>('POST', '/documents', { title, folder }),
+	createDocument: (body: {
+		title: string;
+		folder: string | null;
+		doc_type?: string;
+		metadata?: Record<string, string>;
+	}) => send<Document>('POST', '/documents', body),
 	updateDocument: (
 		id: string,
 		body: Partial<Pick<Document, 'title' | 'keywords' | 'metadata'>> & {

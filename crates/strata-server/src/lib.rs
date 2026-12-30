@@ -57,10 +57,12 @@ mod accounts;
 mod audit;
 mod content;
 mod crypto;
+mod doctypes;
 mod documents;
 mod dossiers;
 mod error;
 mod events;
+mod extraction;
 mod folders;
 mod identity;
 mod login;
@@ -74,6 +76,7 @@ mod sso;
 pub use accounts::reset_password;
 pub use crypto::OperatorKey;
 pub use error::ApiError;
+pub use extraction::{extract_next, extract_texts};
 pub use identity::WORKFLOW_USER;
 pub use placement::StorageBackend;
 pub use sso::SsoConfig;
@@ -123,6 +126,8 @@ pub struct AppState {
     sso: Option<SsoConfig>,
     /// Allows creating the first administrator; new at every start.
     setup_code: String,
+    /// Wakes the text extraction.
+    new_content: tokio::sync::Notify,
 }
 
 impl AppState {
@@ -145,6 +150,7 @@ impl AppState {
             public_url: DEFAULT_PUBLIC_URL.into(),
             sso: None,
             setup_code: identity::random_secret()[..32].to_owned(),
+            new_content: tokio::sync::Notify::new(),
         }
     }
 
@@ -265,6 +271,15 @@ pub fn app(state: std::sync::Arc<AppState>) -> Router {
                 .delete(folders::delete),
         )
         .route("/folders/{id}/access", put(folders::set_access))
+        .route("/folders/{id}/doc-types", put(folders::set_doc_types))
+        .route(
+            "/document-types",
+            get(doctypes::list).post(doctypes::create),
+        )
+        .route(
+            "/document-types/{name}",
+            put(doctypes::replace).delete(doctypes::delete),
+        )
         .route("/audit", get(audit::list_all))
         .route("/documents", post(documents::create).get(documents::list))
         .route(

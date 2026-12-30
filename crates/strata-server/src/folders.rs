@@ -5,6 +5,7 @@
 //! `access.rs`. Administrators manage every folder, which lets them set up
 //! top-level folders and repair access lists, but not read documents.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -22,7 +23,7 @@ use crate::access::{self, Access};
 use crate::documents::normalize_folder;
 use crate::error::ApiError;
 use crate::identity::Caller;
-use crate::{AppState, accounts, audit};
+use crate::{AppState, accounts, audit, doctypes};
 
 /// A folder as one caller sees it.
 #[derive(Debug, Serialize)]
@@ -32,6 +33,9 @@ pub struct FolderView {
     /// The caller's level. `None` for a folder that is only listed because
     /// the caller has access to something below it.
     pub level: Option<AccessLevel>,
+    /// The types that may be filed here, wherever that is set. Empty: any,
+    /// also documents without a type.
+    pub doc_types: Vec<String>,
 }
 
 /// A folder with its access rules, for those who manage it.
@@ -41,15 +45,19 @@ pub struct FolderDetails {
     pub path: String,
     /// The folder's own list; `None` if it goes by the folder above.
     pub access: Option<AccessList>,
+    /// The folder's own choice of types; `None` if it goes by the folder
+    /// above.
+    pub doc_types: Option<Vec<String>>,
 }
 
-type Row = (Uuid, String, Option<Jsonb<AccessList>>);
+type Row = (Uuid, String, Option<Jsonb<AccessList>>, Option<Vec<String>>);
 
-fn details((id, path, access): Row) -> FolderDetails {
+fn details((id, path, access, doc_types): Row) -> FolderDetails {
     FolderDetails {
         id,
         path,
         access: access.map(|Jsonb(list)| list),
+        doc_types,
     }
 }
 
@@ -66,7 +74,7 @@ async fn load_managed(
         lock_tree(&mut *conn).await?;
     }
     let missing = || ApiError::FolderNotFound(id.to_string());
-    let row: Row = sqlx::query_as("SELECT id, path, access FROM folders WHERE id = $1")
+    let row: Row = sqlx::query_as("SELECT id, path, access, doc_types FROM folders WHERE id = $1")
         .bind(id)
         .fetch_optional(&mut *conn)
         .await?
@@ -131,21 +139,34 @@ pub async fn list(
     let actor = caller.identity.clone().into_actor();
     let mut conn = state.pool.acquire().await?;
     let access = Access::everywhere(&mut conn, &actor).await?;
-    let mut folders: Vec<FolderView> =
-        sqlx::query_as::<_, (Uuid, String)>("SELECT id, path FROM folders")
+    let rows: Vec<(Uuid, String, Option<Vec<String>>)> =
+        sqlx::query_as("SELECT id, path, doc_types FROM folders")
             .fetch_all(&mut *conn)
-            .await?
-            .into_iter()
-            .map(|(id, path)| FolderView {
+            .await?;
+    let types: HashMap<String, Vec<String>> = rows
+        .iter()
+        .filter_map(|(_, path, types)| Some((path.clone(), types.clone()?)))
+        .collect();
+    let mut folders: Vec<FolderView> = rows
+        .into_iter()
+        .map(|(id, path, _)| {
+            let doc_types = access::with_ancestors(&path)
+                .find_map(|above| types.get(above))
+                .cloned()
+                .unwrap_or_default();
+            let level = if caller.identity.administrator {
+                Some(AccessLevel::Manage)
+            } else {
+                access.folder_level(&path)
+            };
+            FolderView {
                 id,
-                level: if caller.identity.administrator {
-                    Some(AccessLevel::Manage)
-                } else {
-                    access.folder_level(&path)
-                },
                 path,
-            })
-            .collect();
+                level,
+                doc_types,
+            }
+        })
+        .collect();
     let reachable: std::collections::HashSet<String> = folders
         .iter()
         .filter(|folder| folder.level.is_some())
@@ -201,6 +222,7 @@ pub async fn create(
         id: Uuid::new_v4(),
         path,
         access: body.access,
+        doc_types: None,
     };
     sqlx::query(
         "INSERT INTO folders (id, path, parent, access, created_by, created_at)
@@ -271,6 +293,7 @@ pub async fn relocate(
         id,
         path: to,
         access: folder.access,
+        doc_types: folder.doc_types,
     }))
 }
 
@@ -321,6 +344,34 @@ pub async fn set_access(
     let previous = std::mem::replace(&mut folder.access, list);
     let details = json!({ "path": folder.path, "from": previous, "to": folder.access });
     let action = "folder.access_set";
+    audit::record(&mut tx, &actor.user, action, Some(id), details).await?;
+    tx.commit().await?;
+    Ok(Json(folder))
+}
+
+/// `PUT /folders/{id}/doc-types` — set which types may be filed here and
+/// below; `[]` allows everything, `null` goes back to the folder above.
+/// Applies to what is filed or changed from now on.
+pub async fn set_doc_types(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<Uuid>,
+    Json(types): Json<Option<Vec<String>>>,
+) -> Result<Json<FolderDetails>, ApiError> {
+    let actor = caller.identity.clone().into_actor();
+    let mut tx = state.pool.begin().await?;
+    let mut folder = load_managed(&mut tx, &caller, &actor, id, true).await?;
+    for name in types.iter().flatten() {
+        doctypes::find(&mut tx, name).await?;
+    }
+    sqlx::query("UPDATE folders SET doc_types = $2 WHERE id = $1")
+        .bind(id)
+        .bind(&types)
+        .execute(&mut *tx)
+        .await?;
+    let previous = std::mem::replace(&mut folder.doc_types, types);
+    let details = json!({ "path": folder.path, "from": previous, "to": folder.doc_types });
+    let action = "folder.doc_types_set";
     audit::record(&mut tx, &actor.user, action, Some(id), details).await?;
     tx.commit().await?;
     Ok(Json(folder))

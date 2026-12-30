@@ -75,7 +75,11 @@
 		@apply inline-flex size-11 shrink-0 items-center justify-center rounded-md text-ink;
 	}
 
-	.btn-icon:hover {
+	.btn-icon:disabled {
+		@apply cursor-default opacity-40;
+	}
+
+	.btn-icon:hover:not(:disabled) {
 		@apply bg-ice;
 	}
 

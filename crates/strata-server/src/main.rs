@@ -139,7 +139,9 @@ async fn serve() -> anyhow::Result<()> {
         tracing::warn!("Strata is not set up yet. Setup code: {code}");
     }
 
-    let app = app(Arc::new(state));
+    let state = Arc::new(state);
+    tokio::spawn(strata_server::extract_texts(state.clone()));
+    let app = app(state);
 
     let addr = std::env::var("STRATA_SERVER_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listener = tokio::net::TcpListener::bind(&addr).await?;

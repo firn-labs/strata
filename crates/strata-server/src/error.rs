@@ -1,5 +1,7 @@
 //! API error type with HTTP mappings.
 
+use std::collections::BTreeMap;
+
 use axum::Json;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
@@ -7,7 +9,7 @@ use jiff::Timestamp;
 use serde_json::json;
 use strata_common::{
     Confidentiality, DocumentAction, DocumentId, DocumentStatus, DossierAction, DossierEntryId,
-    DossierId,
+    DossierId, FieldProblem,
 };
 use strata_storage::StorageError;
 
@@ -114,6 +116,17 @@ pub enum ApiError {
     #[error("folder {0} was not found")]
     FolderNotFound(String),
 
+    /// The document's type asks for something else (STORE-13).
+    #[error("the document lacks information its type requires, or has some that does not fit")]
+    FieldProblems(BTreeMap<String, FieldProblem>),
+
+    /// The folder does not take documents of this type, or without one.
+    #[error("this folder only takes documents of certain types")]
+    TypeNotAccepted { accepted: Vec<String> },
+
+    #[error("there is no document type '{0}'")]
+    TypeNotFound(String),
+
     #[error("{0}")]
     Unauthenticated(&'static str),
 
@@ -178,6 +191,9 @@ impl ApiError {
             ApiError::InvalidFolder(_) => StatusCode::BAD_REQUEST,
             ApiError::InvalidReference(_) => StatusCode::BAD_REQUEST,
             ApiError::FolderNotFound(_) => StatusCode::NOT_FOUND,
+            ApiError::FieldProblems(_) => StatusCode::UNPROCESSABLE_ENTITY,
+            ApiError::TypeNotAccepted { .. } => StatusCode::UNPROCESSABLE_ENTITY,
+            ApiError::TypeNotFound(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::Unauthenticated(_) => StatusCode::UNAUTHORIZED,
             ApiError::WrongCredentials => StatusCode::UNAUTHORIZED,
             ApiError::TooManyAttempts => StatusCode::TOO_MANY_REQUESTS,
@@ -192,10 +208,12 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (
-            self.status_code(),
-            Json(json!({ "error": self.to_string() })),
-        )
-            .into_response()
+        let mut body = json!({ "error": self.to_string() });
+        match &self {
+            ApiError::FieldProblems(problems) => body["fields"] = json!(problems),
+            ApiError::TypeNotAccepted { accepted } => body["doc_types"] = json!(accepted),
+            _ => {}
+        }
+        (self.status_code(), Json(body)).into_response()
     }
 }

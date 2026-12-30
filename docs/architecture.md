@@ -99,3 +99,6 @@ sidecars. A desktop companion app may come later; the server is the product.
 | 11 | The server owns accounts and sessions, the engine asks it | Signing out or being disabled works everywhere at once, without shared secrets or tokens that outlive it |
 | 12 | The browser calls the API directly, nothing is rendered on the frontend's server | One place that handles sign-in and permissions; the frontend never holds anybody's credentials |
 | 13 | PDFs are drawn by pdf.js instead of the browser's own viewer | Works the same everywhere, phones included, and does not run scripts inside the file |
+| 14 | Mandatory details come from the type, and folders say which types they take | Rules sit where people file. A draft outside any folder may stay incomplete, so nobody has to invent values |
+| 15 | PostgreSQL's own indexes for search, kept up to date by triggers | No second system to run and to keep in step; fast enough for 100,000 documents (see [search-api.md](search-api.md)) |
+| 16 | The server reads text from files itself; recognizing text in scans is a workflow step | Search works without setting anything up. Recognition is slow, needs choices, and not everybody needs it |

@@ -7,6 +7,9 @@ export class FilingItem {
 	title = $state('');
 	/** Whether to file a document of its own although the title is taken. */
 	separate = $state(false);
+	/** Empty for a document without a type; `undefined` until somebody chose. */
+	type = $state<string>();
+	metadata = $state<Record<string, string>>({});
 	state = $state<'ready' | 'sending' | 'failed' | 'done'>('ready');
 	progress = $state(0);
 	failure = $state<unknown>();
@@ -18,6 +21,18 @@ export class FilingItem {
 		this.title = titleFrom(file.name);
 	}
 
+	/** The new document, with everything entered so far. */
+	async #document(folder: string | null): Promise<string> {
+		const details = {
+			title: this.title.trim(),
+			doc_type: this.type,
+			metadata: Object.fromEntries(Object.entries(this.metadata).filter(([, value]) => value))
+		};
+		if (this.created) await api.updateDocument(this.created, details);
+		else this.created = (await api.createDocument({ folder, ...details })).id;
+		return this.created;
+	}
+
 	async send(folder: string | null, existing: Document | undefined, putInUse: boolean) {
 		this.state = 'sending';
 		this.progress = 0;
@@ -26,8 +41,7 @@ export class FilingItem {
 			// Before there is a document without a file.
 			if (!fitsUploadLimit(this.file)) throw new ApiError(413, '');
 			const versionOf = this.separate ? undefined : existing?.id;
-			const id =
-				versionOf ?? (this.created ??= (await api.createDocument(this.title.trim(), folder)).id);
+			const id = versionOf ?? (await this.#document(folder));
 			await upload(id, this.file, contentTypeOf(this.file), '', (p) => (this.progress = p));
 			if (!versionOf && putInUse) await api.changeStatus(id, 'in_use');
 			this.state = 'done';

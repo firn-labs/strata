@@ -2,7 +2,8 @@
 	import { afterNavigate, beforeNavigate, goto, invalidate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { api, whenSignedOut } from '#lib/api.ts';
+	import { api, ApiError, whenSignedOut, type DocumentView } from '#lib/api.ts';
+	import DocumentDialog from '#lib/components/DocumentDialog.svelte';
 	import FolderTree from '#lib/components/FolderTree.svelte';
 	import Icon, { type IconName } from '#lib/components/Icon.svelte';
 	import Logo from '#lib/components/Logo.svelte';
@@ -42,11 +43,24 @@
 		await goto(resolve('sign-in'));
 	}
 
+	/** A document that needs more details before it may go to `folder`. */
+	let unfit = $state<{ document: DocumentView; folder: FolderNode }>();
+
+	async function moved(title: string, folder: FolderNode) {
+		notice.show(t.documents.moved(title, folder.name));
+		await invalidate('strata:documents');
+	}
+
 	async function refile(document: { id: string; title: string }, folder: FolderNode) {
 		try {
-			await api.updateDocument(document.id, { folder: folder.path });
-			notice.show(t.documents.moved(document.title, folder.name));
-			await invalidate('strata:documents');
+			try {
+				await api.updateDocument(document.id, { folder: folder.path });
+			} catch (error) {
+				if (!(error instanceof ApiError && error.unfit)) throw error;
+				unfit = { document: await api.document(document.id), folder };
+				return;
+			}
+			await moved(document.title, folder);
 		} catch (error) {
 			notice.show(i18n.error(error, { 403: t.document.locked }), true);
 		}
@@ -55,6 +69,15 @@
 	async function fileInto(folder: FolderNode, files: File[], skipped: boolean) {
 		filing.start(folder.path, files, skipped);
 		await goto(resolve('/(app)/folders/[id]', { id: folder.id }));
+	}
+
+	async function search(event: SubmitEvent) {
+		event.preventDefault();
+		const form = event.currentTarget as HTMLFormElement;
+		const text = String(new FormData(form).get('text')).trim();
+		form.reset();
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- with a query
+		await goto(`${resolve('search')}?${new URLSearchParams({ text })}`);
 	}
 
 	/** A file dropped next to its target must not replace the page. */
@@ -110,6 +133,24 @@
 			: 'hidden'}"
 	>
 		<a href={resolve('/(app)')} class="mb-4 hidden px-2.5 md:block"><Logo /></a>
+		<div class="mb-3">
+			{#if page.route.id === '/(app)/search'}
+				{@render entry(resolve('search'), 'search', t.nav.search)}
+			{:else}
+				<form role="search" onsubmit={search} class="relative">
+					<span class="pointer-events-none absolute top-2.5 left-2.5 text-muted">
+						<Icon name="search" />
+					</span>
+					<input
+						type="search"
+						name="text"
+						class="field !min-h-10 !pl-9"
+						aria-label={t.nav.search}
+						placeholder={t.nav.search}
+					/>
+				</form>
+			{/if}
+		</div>
 		<div class="min-h-0 flex-1 overflow-y-auto pb-4">
 			<FolderTree nodes={tree} {current} onrefile={refile} onfile={fileInto} />
 
@@ -120,6 +161,7 @@
 
 		<div class="border-t border-[#b7cbd2] pt-3">
 			{#if data.me.administrator}
+				{@render entry(resolve('types'), 'form', t.nav.types)}
 				{@render entry(resolve('users'), 'people', t.nav.users)}
 			{/if}
 			{@render entry(resolve('account'), 'person', data.me.display_name)}
@@ -131,6 +173,18 @@
 		{@render children()}
 	</main>
 </div>
+
+{#if unfit}
+	{const { document, folder } = $derived(unfit)}
+	<DocumentDialog
+		{document}
+		folders={data.folders}
+		types={data.types}
+		target={folder.path}
+		onclose={() => (unfit = undefined)}
+		ondone={() => moved(document.title, folder)}
+	/>
+{/if}
 
 {#if filing.sending && page.data.folderPath !== filing.folder}
 	<p class="fixed right-4 bottom-20 rounded-md bg-ink px-4 py-3 text-white">

@@ -14,7 +14,7 @@ export async function load({ fetch, params, parent, depends }) {
 				.map((path) => folders.find((f) => f.path === path))
 				.filter((f) => f !== undefined)
 				.map(({ id, path }) =>
-					api.folder(id, fetch).catch((error): Omit<FolderDetails, 'access'> => {
+					api.folder(id, fetch).catch((error): Pick<FolderDetails, 'id' | 'path'> => {
 						if (error instanceof ApiError && [403, 404].includes(error.status)) return { id, path };
 						throw error;
 					})

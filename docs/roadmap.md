@@ -63,6 +63,9 @@ is still missing; the API has them.
 
 ### 0.5 — Metadata and search
 
+Implemented; see [types-api.md](types-api.md) and [search-api.md](search-api.md).
+Saved searches and synonyms are not part of it.
+
 - Document types with typed fields, defined in the UI; few mandatory fields, enforced at filing (CAPTURE-10, STORE-13).
 - Text extraction from digital documents, run by a built-in worker (CAPTURE-07, in part).
 - Indexed full-text search and one search page combining text, filters, folders and time (SEARCH-01 to SEARCH-05).

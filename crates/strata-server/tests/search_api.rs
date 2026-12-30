@@ -727,3 +727,128 @@ async fn limit_caps_hits_while_total_reports_all_matches_newest_first(pool: PgPo
     assert_eq!(found["total"], 3);
     assert_eq!(found["hits"].as_array().unwrap().len(), 2);
 }
+
+async fn search(server: &Server, query: &[(&str, &str)]) -> Value {
+    let query: Vec<String> = query
+        .iter()
+        .map(|(key, value)| {
+            let value: String = value
+                .bytes()
+                .map(|byte| match byte {
+                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => (byte as char).to_string(),
+                    _ => format!("%{byte:02X}"),
+                })
+                .collect();
+            format!("{key}={value}")
+        })
+        .collect();
+    let uri = format!("/search?{}", query.join("&"));
+    let (status, found) = server.send("bob", "GET", &uri, Value::Null).await;
+    assert_eq!(status, StatusCode::OK, "{found}");
+    found
+}
+
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn words_are_found_inside_others_in_other_forms_and_as_phrases(pool: PgPool) {
+    let server = server(pool).await;
+    for title in [
+        "Mietvertrag Halle",
+        "Verträge 2026",
+        "100%_sicher",
+        "Annual report",
+    ] {
+        create_active_document(&server, "alice", json!({ "title": title })).await;
+    }
+    let titles = |found: Value| {
+        let mut titles: Vec<String> = hit_titles(&found).into_iter().map(str::to_owned).collect();
+        titles.sort();
+        titles
+    };
+    let all = ["Mietvertrag Halle", "Verträge 2026"];
+    assert_eq!(titles(search(&server, &[("text", "VERTRAG")]).await), all);
+    // The same letter, composed and as letter plus accent.
+    let decomposed = "vertra\u{308}ge";
+    let found = search(&server, &[("text", decomposed)]).await;
+    assert!(titles(found).contains(&"Verträge 2026".to_owned()));
+    let found = search(&server, &[("text", "reports")]).await;
+    assert_eq!(titles(found), ["Annual report"]);
+    // Quotes ask for exactly that; `%` and `_` are ordinary characters.
+    let found = search(&server, &[("text", "\"reports\"")]).await;
+    assert_eq!(found["total"], 0);
+    let found = search(&server, &[("text", "\"annual  report\"")]).await;
+    assert_eq!(found["total"], 1);
+    assert_eq!(search(&server, &[("text", "0%_s")]).await["total"], 1);
+    assert_eq!(search(&server, &[("text", "a_n")]).await["total"], 0);
+    // Short words do not get in the way, but count.
+    let found = search(&server, &[("text", "the report zu an")]).await;
+    assert_eq!(found["total"], 1);
+    assert_eq!(search(&server, &[("text", "report xy")]).await["total"], 0);
+    // On their own, they find words that begin like them.
+    assert_eq!(search(&server, &[("text", "ha")]).await["total"], 1);
+    assert_eq!(search(&server, &[("text", "ll")]).await["total"], 0);
+    assert_eq!(search(&server, &[("text", "\"ll\"")]).await["total"], 1);
+    assert_eq!(search(&server, &[("text", "'\\")]).await["total"], 0);
+}
+
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn better_matches_come_first_and_pages_continue(pool: PgPool) {
+    let server = server(pool).await;
+    let mentioned = create_active_document(&server, "alice", json!({ "title": "Memo" })).await;
+    create_active_document(&server, "alice", json!({ "title": "Turbinenhalle" })).await;
+    let tagged = json!({ "title": "Plan", "keywords": ["turbinen"] });
+    create_active_document(&server, "alice", tagged).await;
+    let uri = format!("/documents/{}/text", mentioned["id"].as_str().unwrap());
+    let text = json!({ "text": "Nebenbei: die Turbinen laufen." });
+    server.send("alice", "PUT", &uri, text).await;
+
+    let found = search(&server, &[("text", "turbinen")]).await;
+    assert_eq!(hit_titles(&found), ["Turbinenhalle", "Plan", "Memo"]);
+    let page = [("text", "turbinen"), ("limit", "1"), ("offset", "1")];
+    let found = search(&server, &page).await;
+    assert_eq!(found["total"], 3);
+    assert_eq!(hit_titles(&found), ["Plan"]);
+    assert_eq!(
+        hit_titles(&search(&server, &[("offset", "9")]).await).len(),
+        0
+    );
+
+    // Only another form of the word is there to show.
+    let found = search(&server, &[("text", "turbine nebenbei")]).await;
+    let snippet = found["hits"][0]["snippet"].as_str().unwrap();
+    assert!(snippet.contains("Turbinen laufen"), "{snippet}");
+    let found = search(&server, &[("text", "läuft turbinen")]).await;
+    assert_eq!(found["total"], 0);
+}
+
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn fields_compare_as_numbers_and_dates(pool: PgPool) {
+    let server = server(pool).await;
+    for (title, metadata) in [
+        ("small", json!({ "amount": "9.5", "due": "2026-02-01" })),
+        ("large", json!({ "amount": "1000", "due": "2027-01-15" })),
+        ("odd", json!({ "amount": "many", "due": "soon" })),
+        ("none", json!({})),
+    ] {
+        let body = json!({ "title": title, "metadata": metadata });
+        create_active_document(&server, "alice", body).await;
+    }
+    let cases: [(&str, &[&str]); 8] = [
+        ("meta.amount:>9", &["large", "small"]),
+        ("meta.amount:<=9.5", &["small"]),
+        ("NOT meta.amount:>9", &["none", "odd"]),
+        ("meta.due:>=2026-02-01 meta.due:<2027-01-01", &["small"]),
+        ("NOT meta.amount:9.5", &["none", "odd", "large"]),
+        ("created:<2000-01-01", &[]),
+        ("title:small OR title:odd", &["odd", "small"]),
+        ("text:missing", &[]),
+    ];
+    for (filter, expected) in cases {
+        let found = search(&server, &[("filter", filter)]).await;
+        assert_eq!(hit_titles(&found), expected, "{filter}");
+    }
+    for bad in ["meta.amount:>many", "created:yesterday", "title:>5"] {
+        let uri = format!("/search?filter={}", bad.replace('>', "%3E"));
+        let (status, _) = server.send("bob", "GET", &uri, Value::Null).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}");
+    }
+}

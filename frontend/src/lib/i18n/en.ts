@@ -77,6 +77,8 @@ export const en = {
 		open: 'Show folders',
 		close: 'Hide folders',
 		unfiled: 'Without folder',
+		types: 'Document types',
+		search: 'Search',
 		users: 'Users and groups',
 		account: 'Your account',
 		expand: (name: string) => `Show folders in ${name}`,
@@ -106,6 +108,15 @@ export const en = {
 		exists: 'There already is a folder of this name here.',
 		access: 'Access',
 		subfolders: 'Folders in here',
+		types: 'Set document types',
+		typesTitle: (name: string) => `What belongs in ${name}?`,
+		typesQuestion: 'This folder takes',
+		typesInherit: (name: string) => `the same as ${name}`,
+		typesAny: 'any document',
+		typesOnly: 'only these types',
+		typesHint:
+			'Also applies to folders inside that set nothing of their own, and only to what is filed or changed from now on.',
+		takes: (types: string) => `Only takes: ${types}`,
 		noAccess: 'You only see this folder because you have access to one inside it.'
 	},
 
@@ -144,6 +155,8 @@ export const en = {
 		filed: 'Filed',
 		initialStatus: 'Status of new documents',
 		draftHint: 'Draft, visible only to me',
+		noType: 'No type',
+		chooseType: 'Please choose',
 		submit: (n: number) => `File ${count(n, 'file', 'files')}`,
 		retry: 'Try again',
 		done: (n: number) => `${count(n, 'file', 'files')} filed.`,
@@ -189,6 +202,20 @@ export const en = {
 		statusField: 'Status',
 		owner: 'Owner',
 		type: 'Type',
+		typeHint: (types: string) => `The folder only takes: ${types}`,
+		missing: 'missing',
+		incomplete: (fields: string) =>
+			`Some details are still missing: ${fields}. Add them first under “Edit details”.`,
+		refile: (title: string, folder: string) => `File “${title}” in ${folder}`,
+		refileText: 'This folder needs a little more:',
+		text: 'Search in content',
+		textState: {
+			pending: 'The text is being read',
+			stored: 'Possible',
+			empty: 'Not possible: the file has no text, perhaps it is a scan',
+			unsupported: 'Not possible with this file format',
+			failed: 'Not possible: the file could not be read'
+		},
 		keywords: 'Keywords',
 		keywordsHint: 'Separated by commas',
 		classification: 'Confidentiality',
@@ -255,6 +282,66 @@ export const en = {
 		saved: 'Access saved.',
 		removeName: (name: string) => `Remove ${name}`,
 		levelOf: (name: string) => `Right of ${name}`
+	},
+
+	types: {
+		title: 'Document types',
+		intro:
+			'A type says which details belong to a document. On each folder, you decide which types may be filed there.',
+		none: 'There are no document types yet.',
+		create: 'Create type',
+		editTitle: (name: string) => `Edit ${name}`,
+		name: 'Name',
+		fields: 'Details',
+		fieldsHint: 'Only demand what is really always known. The rest can be optional.',
+		noFields: 'No details',
+		newField: 'New detail',
+		addField: 'Add detail',
+		label: 'Label',
+		kind: 'Kind',
+		kinds: {
+			text: 'Text',
+			number: 'Number',
+			date: 'Date',
+			boolean: 'Yes or no',
+			choice: 'Choice'
+		},
+		options: 'Options',
+		optionsHint: 'One per line',
+		required: 'Required',
+		up: 'Move up',
+		down: 'Move down',
+		yesNo: (value: string): string => (value === 'true' ? 'Yes' : 'No'),
+		notRetroactive:
+			'Existing documents stay as they are until someone changes their details or moves them.',
+		exists: 'There is already a type with this name.',
+		remove: 'Delete type',
+		removeText: (name: string) => `Delete the document type “${name}”?`,
+		inUse: 'This type is still used: by documents, by folders, or in the retention plan.'
+	},
+
+	search: {
+		title: 'Search',
+		text: 'Words in the document',
+		hint: 'Finds words in titles, details, and content, also inside longer words. Put them in quotes to find exactly what you type.',
+		submit: 'Search',
+		type: 'Type',
+		status: 'Status',
+		folder: 'Folder',
+		all: 'All',
+		filed: 'Filed',
+		filter: 'Narrow down',
+		range: { from: 'from', to: 'to' },
+		clear: 'Clear search',
+		found: (n: number) => count(n, 'document found', 'documents found'),
+		none: 'Nothing found.',
+		noneHint:
+			'Try fewer or shorter words. Scanned pages without text are only found by title and details.',
+		years: 'Narrow down by year',
+		pages: 'More results',
+		page: (n: number, of: number) => `Page ${n} of ${of}`,
+		previous: 'Previous',
+		next: 'Next'
 	},
 
 	users: {

@@ -29,7 +29,7 @@ use strata_db::parse_enum;
 use crate::access::{self, Access};
 use crate::error::ApiError;
 use crate::identity::{Administrator, Caller, Principal};
-use crate::{AppState, audit, events, policy};
+use crate::{AppState, audit, doctypes, events, extraction, policy};
 
 /// A managed document, as stored and as returned by the API.
 #[derive(Debug, Clone, Serialize)]
@@ -39,14 +39,15 @@ pub struct DocumentRecord {
     /// User who registered the document; `Trustee::Owner` rules match them.
     pub owner: String,
     /// Document type ("invoice", "contract", …) — what retention-plan rules
-    /// match on (PRESERVE-06). Free-form until a managed type catalog lands.
+    /// match on (PRESERVE-06). One of the types in `doctypes.rs`.
     pub doc_type: Option<String>,
     /// Team the document belongs to — the second retention-plan dimension.
     pub team: Option<String>,
     /// Indexing keywords/tags (CAPTURE-08) — filterable via `keyword:` in
     /// search strings (SEARCH-02). Set by automated indexing or by hand.
     pub keywords: Vec<String>,
-    /// Free key-value metadata — filterable via `meta.<key>:` (SEARCH-02).
+    /// Key-value metadata — filterable via `meta.<key>:` (SEARCH-02). What the
+    /// document's type asks for is among it, next to anything else.
     pub metadata: BTreeMap<String, String>,
     /// Position in the filing structure, as a normalized `/a/b/c` path
     /// (SEARCH-03). Decides who has access; identity stays the ID, and
@@ -216,16 +217,19 @@ pub(crate) async fn save(conn: &mut PgConnection, record: &DocumentRecord) -> Re
     .bind(&record.owner)
     .execute(conn)
     .await
-    .map_err(|error| folder_gone(error, record))?;
+    .map_err(|error| gone(error, record))?;
     Ok(())
 }
 
-/// The folder was there when we checked, but was renamed or deleted since.
-fn folder_gone(error: sqlx::Error, record: &DocumentRecord) -> ApiError {
-    match (error.as_database_error(), &record.folder) {
-        (Some(e), Some(folder)) if e.is_foreign_key_violation() => {
-            ApiError::FolderNotFound(folder.clone())
-        }
+/// The folder or type was there when we checked, but is gone or renamed.
+fn gone(error: sqlx::Error, record: &DocumentRecord) -> ApiError {
+    let constraint = error
+        .as_database_error()
+        .filter(|e| e.is_foreign_key_violation())
+        .and_then(|e| e.constraint());
+    match (constraint, &record.folder, &record.doc_type) {
+        (Some("documents_doc_type_fkey"), _, Some(name)) => ApiError::TypeNotFound(name.clone()),
+        (Some(_), Some(folder), _) => ApiError::FolderNotFound(folder.clone()),
         _ => error.into(),
     }
 }
@@ -281,11 +285,11 @@ pub async fn create(
     }
 
     let now = strata_db::now();
-    let record = DocumentRecord {
+    let mut record = DocumentRecord {
         id: DocumentId::new(),
         title: body.title,
         owner: actor.user,
-        doc_type: body.doc_type,
+        doc_type: body.doc_type.filter(|name| !name.is_empty()),
         team: body.team,
         keywords: body.keywords,
         metadata: body.metadata,
@@ -301,6 +305,7 @@ pub async fn create(
         history: Vec::new(),
         classification_history: Vec::new(),
     };
+    doctypes::enforce(&mut tx, &mut record).await?;
 
     sqlx::query(
         "INSERT INTO documents (id, title, owner, doc_type, team, keywords, metadata, folder,
@@ -320,7 +325,7 @@ pub async fn create(
     .bind(now.to_sqlx())
     .execute(&mut *tx)
     .await
-    .map_err(|error| folder_gone(error, &record))?;
+    .map_err(|error| gone(error, &record))?;
     let details = json!({ "title": record.title, "classification": record.classification });
     let subject = Some(record.id.0);
     audit::record(&mut tx, &record.owner, "document.created", subject, details).await?;
@@ -388,6 +393,13 @@ pub async fn update(
         record.folder = Some(folder);
         // Rights granted for the old place do not travel along.
         record.access = None;
+    }
+    // Only what is being changed has to meet the rules: they may be newer
+    // than the document, and its title can be corrected all the same.
+    if (&record.doc_type, &record.metadata, &record.folder)
+        != (&before.doc_type, &before.metadata, &before.folder)
+    {
+        doctypes::enforce(&mut tx, &mut record).await?;
     }
     record.updated_at = strata_db::now();
 
@@ -543,6 +555,8 @@ pub struct DocumentView {
     pub permitted: Vec<DocumentAction>,
     /// Whether the caller may set who has access.
     pub manageable: bool,
+    /// Whether the content can be searched (CAPTURE-07); `None` without any.
+    pub text: Option<String>,
 }
 
 /// `GET /documents/{id}` — one record, including its transition history and
@@ -559,7 +573,9 @@ pub async fn show(
     let access = Access::at(&mut conn, &actor, record.folder.as_deref()).await?;
     access.authorize(&record, DocumentAction::View)?;
     audit::record_read(&mut conn, &actor.user, "document.read", &record, json!({})).await?;
+    let text = extraction::outcome(&mut conn, &record).await?;
     Ok(Json(DocumentView {
+        text,
         permitted: DocumentAction::ALL
             .into_iter()
             .filter(|action| access.allows(&record, *action))
@@ -571,8 +587,8 @@ pub async fn show(
 
 /// Machine-readable text extracted from a document's content (CAPTURE-07).
 ///
-/// Extraction itself (OCR, PDF text layer, …) is a capture-pipeline step in
-/// the workflow layer; the server only stores the result and feeds it to
+/// The server reads digital documents itself (`extraction.rs`). For anything
+/// else, such as scans, a workflow step can supply the text. It feeds
 /// full-text search (SEARCH-01) and long-term readability (PRESERVE-03).
 /// Kept beside the record rather than on it so document responses stay
 /// small.
@@ -597,13 +613,25 @@ pub async fn set_text(
     Json(body): Json<SetText>,
 ) -> Result<Json<ExtractedText>, ApiError> {
     let mut tx = state.pool.begin().await?;
-    lock_authorized(&mut tx, id, DocumentAction::Edit, &actor).await?;
+    let record = lock_authorized(&mut tx, id, DocumentAction::Edit, &actor).await?;
 
     let extracted = ExtractedText {
         text: body.text,
         extracted_by: actor.user,
         extracted_at: strata_db::now(),
     };
+    store_text(&mut tx, id, &extracted).await?;
+    extraction::supplied(&mut tx, &record).await?;
+    tx.commit().await?;
+
+    Ok(Json(extracted))
+}
+
+pub(crate) async fn store_text(
+    conn: &mut PgConnection,
+    id: DocumentId,
+    extracted: &ExtractedText,
+) -> Result<(), ApiError> {
     sqlx::query(
         "INSERT INTO document_texts (document, text, extracted_by, extracted_at)
          VALUES ($1, $2, $3, $4)
@@ -614,14 +642,11 @@ pub async fn set_text(
     .bind(&extracted.text)
     .bind(&extracted.extracted_by)
     .bind(extracted.extracted_at.to_sqlx())
-    .execute(&mut *tx)
+    .execute(&mut *conn)
     .await?;
     let details = json!({ "characters": extracted.text.chars().count() });
     let by = &extracted.extracted_by;
-    audit::record(&mut tx, by, "text.stored", Some(id.0), details).await?;
-    tx.commit().await?;
-
-    Ok(Json(extracted))
+    audit::record(conn, by, "text.stored", Some(id.0), details).await
 }
 
 /// `GET /documents/{id}/text` — the stored extracted text, if any.
@@ -680,6 +705,7 @@ pub async fn change_status(
         });
     }
 
+    let leaves_draft = record.status == DocumentStatus::Draft;
     let now = strata_db::now();
     let change = StatusChange {
         from: record.status,
@@ -690,6 +716,9 @@ pub async fn change_status(
     };
 
     record.status = body.to;
+    if leaves_draft {
+        doctypes::enforce(&mut tx, &mut record).await?;
+    }
     record.updated_at = now;
     record.history.push(change.clone());
 

@@ -1,25 +1,35 @@
 <script lang="ts">
 	import { goto, invalidate } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { api } from '#lib/api.ts';
+	import { api, type FolderDetails } from '#lib/api.ts';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import DocumentBrowser from '#lib/components/DocumentBrowser.svelte';
 	import FolderDialog from '#lib/components/FolderDialog.svelte';
+	import FolderTypesDialog from '#lib/components/FolderTypesDialog.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 	import Menu from '#lib/components/Menu.svelte';
 	import { folderName, mayFile, parentPath } from '#lib/folders.ts';
 	import { i18n } from '#lib/i18n/index.svelte.ts';
+	import { notice } from '#lib/notice.svelte.ts';
 
 	let { data } = $props();
 	const t = $derived(i18n.t.folder);
 
-	let dialog = $state<'create' | 'change' | 'remove'>();
+	let dialog = $state<'create' | 'change' | 'remove' | { types: FolderDetails }>();
 	const close = () => (dialog = undefined);
 
 	const name = $derived(folderName(data.folder.path));
 	const above = $derived(parentPath(data.folder.path));
 	const inside = $derived(data.folders.filter((f) => parentPath(f.path) === data.folder.path));
 	const manages = $derived(data.folder.level === 'manage');
+
+	async function editTypes() {
+		try {
+			dialog = { types: await api.folder(data.folder.id) };
+		} catch (error) {
+			notice.show(i18n.error(error), true);
+		}
+	}
 
 	async function remove() {
 		await api.deleteFolder(data.folder.id);
@@ -51,6 +61,7 @@
 			{#if manages}
 				<Menu
 					items={[
+						{ label: t.types, run: editTypes },
 						{ label: t.change, run: () => (dialog = 'change') },
 						{ label: t.remove, run: () => (dialog = 'remove'), danger: true }
 					]}
@@ -58,6 +69,9 @@
 			{/if}
 		{/snippet}
 		{#snippet intro()}
+			{#if data.folder.doc_types.length}
+				<p class="text-muted">{t.takes(data.folder.doc_types.join(', '))}</p>
+			{/if}
 			{#if data.folder.level === null}<p class="text-muted">{t.noAccess}</p>{/if}
 			{#if inside.length}
 				<ul
@@ -87,6 +101,13 @@
 		administrator={data.me.administrator}
 		folder={dialog === 'change' ? data.folder : undefined}
 		parent={data.folder.path}
+		onclose={close}
+	/>
+{:else if typeof dialog === 'object'}
+	<FolderTypesDialog
+		folder={dialog.types}
+		folders={data.folders}
+		types={data.types}
 		onclose={close}
 	/>
 {:else if dialog === 'remove'}

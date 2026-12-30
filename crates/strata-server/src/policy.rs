@@ -60,6 +60,21 @@ pub(crate) async fn current<T: Setting>(conn: &mut PgConnection) -> Result<T, Ap
     Ok(stored.map_or_else(T::baseline, |Jsonb(value)| value))
 }
 
+pub(crate) async fn store<T: Setting + Sync>(
+    conn: &mut PgConnection,
+    value: &T,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO settings (key, value) VALUES ($1, $2)
+         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
+    )
+    .bind(T::KEY)
+    .bind(Jsonb(value))
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 async fn put<T: Setting + Sync>(
     state: &AppState,
     actor: &Actor,
@@ -69,14 +84,7 @@ async fn put<T: Setting + Sync>(
     let mut tx = state.pool.begin().await?;
     access::check_trustees(&mut tx, named.iter().collect()).await?;
     let previous: T = current(&mut tx).await?;
-    sqlx::query(
-        "INSERT INTO settings (key, value) VALUES ($1, $2)
-         ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value",
-    )
-    .bind(T::KEY)
-    .bind(Jsonb(&value))
-    .execute(&mut *tx)
-    .await?;
+    store(&mut tx, &value).await?;
     let details = serde_json::json!({ "setting": T::KEY, "from": previous, "to": value });
     audit::record(&mut tx, &actor.user, "setting.replaced", None, details).await?;
     tx.commit().await?;

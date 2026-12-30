@@ -1,16 +1,27 @@
 <script lang="ts">
-	import { api, type Classification, type DocumentView, type Folder } from '#lib/api.ts';
-	import { mayFile } from '#lib/folders.ts';
+	import {
+		api,
+		type Classification,
+		type DocumentType,
+		type DocumentView,
+		type Folder
+	} from '#lib/api.ts';
+	import { folderName, mayFile } from '#lib/folders.ts';
 	import { i18n } from '#lib/i18n/index.svelte.ts';
+	import { typesFor } from '#lib/types.ts';
 	import Dialog from './Dialog.svelte';
+	import FieldInputs from './FieldInputs.svelte';
 
 	interface Props {
 		document: DocumentView;
 		folders: Folder[];
+		types: DocumentType[];
+		/** Where to file it, if this needs more details than it has. */
+		target?: string;
 		onclose: () => void;
 		ondone: () => Promise<void>;
 	}
-	let { document, folders, onclose, ondone }: Props = $props();
+	let { document, folders, types, target, onclose, ondone }: Props = $props();
 	const t = $derived(i18n.t.document);
 
 	const TIERS: Classification[] = ['public', 'internal', 'confidential', 'strictly_confidential'];
@@ -20,18 +31,48 @@
 	let title = $state(before.title);
 	let type = $state(before.doc_type ?? '');
 	let keywords = $state(before.keywords.join(', '));
-	let folder = $state(before.folder ?? '');
+	// svelte-ignore state_referenced_locally
+	let folder = $state(target ?? before.folder ?? '');
 	let classification = $state(before.classification);
+	/** What the type asks for, by key; everything else is in `metadata`. */
+	let values = $state<Record<string, string>>({});
 	let metadata = $state(Object.entries(before.metadata).map(([name, value]) => ({ name, value })));
+
+	const accepted = $derived(folders.find(({ path }) => path === folder)?.doc_types ?? []);
+	const choices = $derived(typesFor(types, accepted));
+	const fields = $derived(types.find(({ name }) => name === type)?.fields ?? []);
+	sort(before.doc_type ?? '');
+
+	function choose(next: string) {
+		type = next;
+		sort(next);
+	}
+
+	/** Nothing entered gets lost when the type changes. */
+	function sort(name: string) {
+		const keys = types.find((t) => t.name === name)?.fields.map(({ key }) => key) ?? [];
+		const all = [...Object.entries(values).map(([name, value]) => ({ name, value })), ...metadata];
+		values = Object.fromEntries(
+			all.filter((entry) => keys.includes(entry.name)).map(({ name, value }) => [name, value])
+		);
+		metadata = all.filter(({ name, value }) => !keys.includes(name) && (name || value));
+	}
 
 	const places = $derived(folders.filter((f) => mayFile(f) || f.path === before.folder));
 	const named = $derived(metadata.filter(({ name }) => name.trim()));
-	const twice = $derived(new Set(named.map(({ name }) => name.trim())).size < named.length);
+	const names = $derived([
+		...named.map(({ name }) => name.trim()),
+		...fields.map(({ key }) => key)
+	]);
+	const twice = $derived(new Set(names).size < names.length);
 
 	async function submit() {
+		if (classification !== before.classification) await api.classify(before.id, classification);
+		// At once, because each folder has its own idea of what is complete.
 		await api.updateDocument(before.id, {
+			folder: folder && folder !== before.folder ? folder : undefined,
 			title: title.trim(),
-			doc_type: type.trim(),
+			doc_type: type,
 			keywords: [
 				...new Set(
 					keywords
@@ -40,30 +81,40 @@
 						.filter(Boolean)
 				)
 			],
-			metadata: Object.fromEntries(named.map(({ name, value }) => [name.trim(), value.trim()]))
+			metadata: Object.fromEntries([
+				...named.map(({ name, value }) => [name.trim(), value.trim()]),
+				...Object.entries(values).filter(([, value]) => value)
+			])
 		});
-		// Moving comes last: it can take away the right to change anything.
-		if (classification !== before.classification) await api.classify(before.id, classification);
-		if (folder && folder !== before.folder) await api.updateDocument(before.id, { folder });
 		await ondone();
 	}
 </script>
 
 <Dialog
-	title={t.editTitle}
+	title={target ? t.refile(before.title, folderName(target)) : t.editTitle}
 	action={i18n.t.save}
 	disabled={!title.trim() || twice}
 	{submit}
 	{onclose}
 >
+	{#if target}<p>{t.refileText}</p>{/if}
 	<label class="label">
 		{t.titleField}
 		<input class="field" bind:value={title} required />
 	</label>
 	<label class="label">
 		{t.type}
-		<input class="field" bind:value={type} />
+		<select
+			class="field"
+			bind:value={() => (accepted.length && !accepted.includes(type) ? '' : type), choose}
+			required={accepted.length > 0}
+		>
+			<option value="">{accepted.length ? i18n.t.filing.chooseType : i18n.t.filing.noType}</option>
+			{#each choices as { name } (name)}<option value={name}>{name}</option>{/each}
+		</select>
+		{#if accepted.length}<span class="hint">{t.typeHint(accepted.join(', '))}</span>{/if}
 	</label>
+	<FieldInputs {fields} bind:values complete={folder !== '' || before.status !== 'draft'} />
 	<label class="label">
 		{t.keywords}
 		<input class="field" bind:value={keywords} />

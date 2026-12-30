@@ -4,7 +4,7 @@
 
 Strata is a highly customizable, self-hosted DMS built as three cleanly separated layers: a fast Rust core that abstracts *where* documents live, a visual workflow engine that lets every department decide *how* documents move, and a frontend with a built-in interface builder that lets teams shape *what* they see — all without writing code, and with full code access when they want it.
 
-> ⚠️ **Status: early.** Filing, versions, accounts, and folder permissions work in the browser, in English and German. Search and the visual editors have no interface yet. See the [roadmap](docs/roadmap.md).
+> ⚠️ **Status: early.** Filing, versions, accounts, folder permissions, document types, and full-text search work in the browser, in English and German. The visual editors do not exist yet. See the [roadmap](docs/roadmap.md).
 
 ## Architecture
 
@@ -47,7 +47,7 @@ Planned integrations: **Collabora Online / ONLYOFFICE** (document viewing & edit
 
 ## Development
 
-Prerequisites: Rust (stable), Node.js ≥ 22, PostgreSQL ≥ 16.
+Prerequisites: Rust (stable), Node.js ≥ 22, PostgreSQL ≥ 16, and `pdftotext` for searching in PDFs (`poppler-utils` on Debian and Ubuntu, `poppler` on Homebrew). Without it, the server works except for that, and one test fails.
 
 Both services share one database, each in its own schema, and create their tables on start. For development, a throwaway database will do:
 

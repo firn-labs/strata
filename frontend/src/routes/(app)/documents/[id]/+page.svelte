@@ -13,10 +13,21 @@
 	import { downloadName } from '#lib/files.ts';
 	import { folderName } from '#lib/folders.ts';
 	import { i18n } from '#lib/i18n/index.svelte.ts';
+	import { missingFields } from '#lib/types.ts';
 
 	let { data } = $props();
 	const t = $derived(i18n.t.document);
 	const doc = $derived(data.document);
+	const fields = $derived(data.types.find(({ name }) => name === doc.doc_type)?.fields ?? []);
+	const missing = $derived(
+		missingFields(
+			data.types.find(({ name }) => name === doc.doc_type),
+			doc.metadata
+		)
+	);
+	const others = $derived(
+		Object.entries(doc.metadata).filter(([name]) => !fields.some(({ key }) => key === name))
+	);
 	const may = (action: (typeof doc.permitted)[number]) => doc.permitted.includes(action);
 
 	/** An older version being looked at; `null` follows the current one. */
@@ -198,9 +209,18 @@
 			{#if doc.retention}
 				{@render detail(t.keepUntil, i18n.date(doc.retention.delete_after))}
 			{/if}
-			{#each Object.entries(doc.metadata) as [name, value] (name)}
-				{@render detail(name, value)}
+			{#each fields as { key, label, kind } (key)}
+				{#if doc.metadata[key]}
+					{@render detail(label, i18n.value(kind, doc.metadata[key]))}
+				{:else if missing.some((field) => field.key === key)}
+					<div>
+						<dt class="hint">{label}</dt>
+						<dd class="text-amber">{t.missing}</dd>
+					</div>
+				{/if}
 			{/each}
+			{#each others as [name, value] (name)}{@render detail(name, value)}{/each}
+			{#if doc.text}{@render detail(t.text, t.textState[doc.text])}{/if}
 			<div>
 				<dt class="hint">{t.access}</dt>
 				<dd>
@@ -219,7 +239,13 @@
 {#if dialog === 'version'}
 	<VersionDialog id={doc.id} onclose={close} ondone={() => ((older = null), refresh())} />
 {:else if dialog === 'edit'}
-	<DocumentDialog document={doc} folders={data.folders} onclose={close} ondone={refresh} />
+	<DocumentDialog
+		document={doc}
+		folders={data.folders}
+		types={data.types}
+		onclose={close}
+		ondone={refresh}
+	/>
 {:else if dialog === 'restore' && shown}
 	<Dialog title={t.restore} action={t.restore} submit={restore} onclose={close}>
 		<p>{t.restoreText(shown.version)}</p>
@@ -237,7 +263,15 @@
 	</Dialog>
 {:else if typeof dialog === 'object'}
 	{const { to } = $derived(dialog)}
-	<Dialog title={label(to)} action={label(to)} submit={() => changeStatus(to)} onclose={close}>
+	<Dialog
+		title={label(to)}
+		action={label(to)}
+		errors={missing.length
+			? { 422: t.incomplete(missing.map(({ label }) => label).join(', ')) }
+			: undefined}
+		submit={() => changeStatus(to)}
+		onclose={close}
+	>
 		<p>{t.consequence[to]}</p>
 		<label class="label">
 			<span>{t.commentField} <span class="hint">({i18n.t.optional})</span></span>

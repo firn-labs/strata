@@ -222,6 +222,7 @@ pub async fn upload(
                 // Should the commit fail, whether it took effect is unknown;
                 // an unused blob does less harm than a missing one.
                 tx.commit().await?;
+                state.new_content.notify_one();
                 Ok(Json(record))
             }
             Err(error) => {
@@ -399,7 +400,7 @@ async fn serve(
     Ok((headers, body))
 }
 
-async fn find_blob(
+pub(crate) async fn find_blob(
     conn: &mut PgConnection,
     document: DocumentId,
     version: i32,
@@ -475,5 +476,6 @@ pub async fn restore(
     add_version(&mut tx, &actor, &record, &blob, comment, Some(version)).await?;
     let record = documents::load_locked(&mut tx, id).await?;
     tx.commit().await?;
+    state.new_content.notify_one();
     Ok(Json(record))
 }
