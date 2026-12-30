@@ -61,6 +61,16 @@ pub enum ApiError {
     #[error("document {0} has no stored content")]
     NoContent(DocumentId),
 
+    #[error("document {document} has no version {version}")]
+    VersionNotFound { document: DocumentId, version: i32 },
+
+    #[error("content exceeds the upload limit of {limit} bytes")]
+    ContentTooLarge { limit: u64 },
+
+    /// The content was placed for a classification that no longer applies.
+    #[error("document {0} was reclassified during the upload; please upload again")]
+    ChangedDuringUpload(DocumentId),
+
     #[error("no attached storage backend may hold {tier} documents (STORE-04)")]
     NoPlacementBackend { tier: Confidentiality },
 
@@ -89,8 +99,29 @@ pub enum ApiError {
     #[error("'{0}' is not a valid document reference; expected 'strata:doc:<uuid>'")]
     InvalidReference(String),
 
+    #[error("text must not contain NUL characters")]
+    InvalidText,
+
+    /// Details go to the log, not to the caller.
+    #[error("the database could not complete the request")]
+    Database(sqlx::Error),
+
+    /// A request handler crashed; the panic itself is in the log.
+    #[error("the request failed unexpectedly")]
+    Internal,
+
     #[error("{0}")]
     Unauthenticated(&'static str),
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        if strata_db::is_invalid_text(&error) {
+            return ApiError::InvalidText;
+        }
+        tracing::error!(%error, "database error");
+        ApiError::Database(error)
+    }
 }
 
 impl ApiError {
@@ -106,6 +137,12 @@ impl ApiError {
             ApiError::RetentionBeforeArchive { .. } => StatusCode::CONFLICT,
             ApiError::DeletionBlocked { .. } => StatusCode::CONFLICT,
             ApiError::NoContent(_) => StatusCode::NOT_FOUND,
+            ApiError::VersionNotFound { .. } => StatusCode::NOT_FOUND,
+            ApiError::ContentTooLarge { .. } => StatusCode::PAYLOAD_TOO_LARGE,
+            ApiError::ChangedDuringUpload(_) => StatusCode::CONFLICT,
+            ApiError::InvalidText => StatusCode::BAD_REQUEST,
+            ApiError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
+            ApiError::Internal => StatusCode::INTERNAL_SERVER_ERROR,
             ApiError::NoPlacementBackend { .. } => StatusCode::CONFLICT,
             ApiError::BackendDetached(_) => StatusCode::INTERNAL_SERVER_ERROR,
             ApiError::UnreadableBlob(_) => StatusCode::INTERNAL_SERVER_ERROR,

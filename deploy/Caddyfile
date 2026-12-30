@@ -1,0 +1,12 @@
+# One address for everything, so the browser needs no cross-origin access.
+:80 {
+	handle_path /api/* {
+		reverse_proxy server:8080
+	}
+	handle_path /workflow/* {
+		reverse_proxy workflow:8081
+	}
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

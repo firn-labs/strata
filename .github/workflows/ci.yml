@@ -12,6 +12,18 @@ jobs:
   rust:
     name: Rust (fmt, clippy, test)
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: strata
+          POSTGRES_PASSWORD: strata
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-retries 20
+    env:
+      DATABASE_URL: postgres://strata:strata@localhost/strata
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

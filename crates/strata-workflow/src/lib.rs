@@ -33,33 +33,34 @@ pub use error::ApiError;
 pub use export::{EXPORT_FORMAT, EXPORT_VERSION, FlowExport, ImportReport, OnConflict};
 pub use flow::{FlowDefinition, FlowEdge, FlowId, FlowNode, NodeKind};
 
-use std::collections::HashMap;
-use std::sync::RwLock;
+use std::sync::Arc;
 
 use axum::{
     Json, Router,
+    extract::State,
+    http::StatusCode,
     routing::{get, post},
 };
+use sqlx::PgPool;
+use sqlx::migrate::Migrator;
 use strata_common::{Health, HealthStatus};
 
 pub const SERVICE: &str = "strata-workflow";
 
-/// Shared mutable service state.
-///
-/// Flows and run records are held in memory for now, mirroring the core
-/// server's approach — durable storage replaces these behind the same
-/// handlers. Runs are kept in execution order, so history listings are
-/// chronological for free.
-#[derive(Default)]
+/// The database schema this service keeps its tables in.
+pub const SCHEMA: &str = "strata_workflow";
+
+pub static MIGRATOR: Migrator = sqlx::migrate!();
+
+/// What every request handler works with. Flows and runs are in the
+/// database.
 pub struct AppState {
-    flows: RwLock<HashMap<FlowId, FlowDefinition>>,
-    /// Every executed run with its full step trace (WORKFLOW-05).
-    runs: RwLock<Vec<RunRecord>>,
+    pool: PgPool,
 }
 
 impl AppState {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
     }
 }
 
@@ -80,10 +81,16 @@ pub fn app(state: std::sync::Arc<AppState>) -> Router {
         .with_state(state)
 }
 
-async fn healthz() -> Json<Health> {
-    Json(Health {
+/// `GET /healthz` — `503` while the database cannot be reached.
+async fn healthz(State(state): State<Arc<AppState>>) -> (StatusCode, Json<Health>) {
+    let (code, status) = match sqlx::query("SELECT 1").execute(&state.pool).await {
+        Ok(_) => (StatusCode::OK, HealthStatus::Ok),
+        Err(_) => (StatusCode::SERVICE_UNAVAILABLE, HealthStatus::Degraded),
+    };
+    let health = Health {
         service: SERVICE,
         version: env!("CARGO_PKG_VERSION"),
-        status: HealthStatus::Ok,
-    })
+        status,
+    };
+    (code, Json(health))
 }

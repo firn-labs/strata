@@ -11,16 +11,18 @@
 //! validated (format, version, structure, id collisions) before any flow is
 //! stored.
 
-use std::collections::hash_map::Entry;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
 use crate::AppState;
 use crate::error::ApiError;
 use crate::flow::{FlowDefinition, FlowId};
+use crate::flows;
 use crate::identity::Principal;
 
 /// Marker naming the export format; importers reject anything else.
@@ -83,11 +85,8 @@ pub struct ImportReport {
 pub async fn export_all(
     State(state): State<Arc<AppState>>,
     Principal(_actor): Principal,
-) -> Json<FlowExport> {
-    let flows = state.flows.read().expect("flows lock poisoned");
-    let mut all: Vec<_> = flows.values().cloned().collect();
-    all.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.0.cmp(&b.id.0)));
-    Json(FlowExport::wrap(all))
+) -> Result<Json<FlowExport>, ApiError> {
+    Ok(Json(FlowExport::wrap(flows::all(&state.pool).await?)))
 }
 
 /// `GET /flows/{id}/export` — one flow, in the same envelope.
@@ -96,8 +95,7 @@ pub async fn export_one(
     Principal(_actor): Principal,
     Path(id): Path<FlowId>,
 ) -> Result<Json<FlowExport>, ApiError> {
-    let flows = state.flows.read().expect("flows lock poisoned");
-    let flow = flows.get(&id).cloned().ok_or(ApiError::FlowNotFound(id))?;
+    let flow = flows::find(&state.pool, id).await?;
     Ok(Json(FlowExport::wrap(vec![flow])))
 }
 
@@ -124,7 +122,7 @@ pub async fn import(
         )));
     }
 
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     for flow in &envelope.flows {
         if !seen.insert(flow.id) {
             return Err(ApiError::InvalidImport(format!(
@@ -137,38 +135,44 @@ pub async fn import(
         })?;
     }
 
-    // Conflicts are checked under the same write lock that applies the
-    // import, so a concurrent registration cannot slip in between.
-    let mut flows = state.flows.write().expect("flows lock poisoned");
+    // Conflicts are checked under the same lock that applies the import, so
+    // a concurrent registration cannot slip in between.
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("LOCK TABLE flows IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await?;
+    let ids: Vec<_> = envelope.flows.iter().map(|flow| flow.id.0).collect();
+    let existing: HashSet<Uuid> = sqlx::query_scalar("SELECT id FROM flows WHERE id = ANY($1)")
+        .bind(ids)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .collect();
 
-    if options.on_conflict == OnConflict::Fail {
+    if options.on_conflict == OnConflict::Fail && !existing.is_empty() {
         let conflicts: Vec<_> = envelope
             .flows
             .iter()
-            .filter(|flow| flows.contains_key(&flow.id))
+            .filter(|flow| existing.contains(&flow.id.0))
             .map(|flow| flow.id.to_string())
             .collect();
-        if !conflicts.is_empty() {
-            return Err(ApiError::ImportConflict(conflicts.join(", ")));
-        }
+        return Err(ApiError::ImportConflict(conflicts.join(", ")));
     }
 
     let mut report = ImportReport::default();
     for flow in envelope.flows {
-        let id = flow.id;
-        match flows.entry(id) {
-            Entry::Vacant(slot) => {
-                slot.insert(flow);
-                report.imported.push(id);
-            }
-            Entry::Occupied(_) if options.on_conflict == OnConflict::Skip => {
-                report.skipped.push(id);
-            }
-            Entry::Occupied(mut slot) => {
-                slot.insert(flow);
-                report.replaced.push(id);
-            }
+        let exists = existing.contains(&flow.id.0);
+        if exists && options.on_conflict == OnConflict::Skip {
+            report.skipped.push(flow.id);
+            continue;
+        }
+        flows::store(&mut *tx, &flow).await?;
+        if exists {
+            report.replaced.push(flow.id);
+        } else {
+            report.imported.push(flow.id);
         }
     }
+    tx.commit().await?;
     Ok(Json(report))
 }

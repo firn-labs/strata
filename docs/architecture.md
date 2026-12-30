@@ -23,8 +23,9 @@ The only component with access to storage media. Responsibilities:
   ILM/media-migration strategy can later distribute documents across providers.
 - **Documents & metadata**: IDs, custom metadata fields (per department, user-defined),
   document classes, E-Akte groupings (a document may appear in several files).
-- **Versioning & history**: every change creates a version attributed to user + time;
-  access and change logging with classification-dependent depth.
+- **Versioning & history**: every upload creates a version attributed to user + time;
+  access and change logging with classification-dependent depth
+  (see [content-api.md](content-api.md)).
 - **AuthN/AuthZ**: SSO/OIDC via the company identity provider, MFA-capable; permissions
   by user/group, document status, and granular rights within an E-Akte.
 - **Retention & preservation (Preserve)**: deletion deadlines per document type or
@@ -59,6 +60,15 @@ SvelteKit + Svelte 5 + Tailwind v4. Three headline capabilities:
   or ONLYOFFICE render and edit office formats; annotations overlay the document
   without altering the stored original; PDF tooling via Stirling PDF.
 
+## Durable state
+
+Metadata, flows, runs, and the audit trail live in PostgreSQL; content lives on the
+storage backends. Both services share a database but not tables: each has its own
+schema and migrations. Where a request changes both, new blobs are written before
+the commit and old ones removed after it. A crash in between can leave an unused
+blob behind, but never a document without its content. Destroying a document is the
+exception: its bytes go first, so a deletion certificate is never wrong.
+
 ## Deployment
 
 Everything ships as containers (`deploy/`): `strata-server`, `strata-workflow`,
@@ -75,3 +85,5 @@ sidecars. A desktop companion app may come later; the server is the product.
 | 4 | SvelteKit frontend | Team expertise, Svelte Flow available, light runtime |
 | 5 | WOPI for office documents | Battle-tested (Nextcloud model); avoids building an editor |
 | 6 | API-first: every server capability callable by the workflow layer | Logic lives in workflows (founding research); UI-only features would break that model |
+| 7 | PostgreSQL for metadata, flows and full-text search | Concurrent writers, built-in German and English stemming, one database for both services |
+| 8 | Built-in accounts, with OIDC single sign-on as an option | Many self-hosters run no identity provider; organizations expect one |

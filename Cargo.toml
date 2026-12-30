@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "crates/strata-common",
+    "crates/strata-db",
     "crates/strata-storage",
     "crates/strata-server",
     "crates/strata-workflow",
@@ -16,18 +17,34 @@ authors = ["Firn Labs"]
 
 [workspace.dependencies]
 strata-common = { path = "crates/strata-common" }
+strata-db = { path = "crates/strata-db" }
 strata-storage = { path = "crates/strata-storage" }
 
 anyhow = "1"
 async-trait = "0.1"
 axum = "0.8"
-chacha20poly1305 = "0.10"
+bytes = "1"
+chacha20poly1305 = { version = "0.10", features = ["stream"] }
+futures-util = "0.3"
 http-body-util = "0.1"
-jiff = { version = "0.2", features = ["serde"] }
+infer = { version = "0.19", default-features = false, features = ["std"] }
+jiff = { version = "1", features = ["serde"] }
+jiff-sqlx = { version = "1", features = ["postgres"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
+sqlx = { version = "0.9", default-features = false, features = [
+    "json",
+    "macros",
+    "migrate",
+    "postgres",
+    "runtime-tokio",
+    "tls-rustls-ring-webpki",
+    "uuid",
+] }
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "signal"] }
+tokio-util = { version = "0.7", features = ["io"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

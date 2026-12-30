@@ -55,6 +55,33 @@ impl std::fmt::Display for DocumentId {
     }
 }
 
+/// Unique identifier of one stored blob — the bytes of a document version.
+///
+/// Blobs are written once and never overwritten, so a document can keep any
+/// number of versions (STORE-11). The mapping from versions to blobs is the
+/// server's business; storage providers only ever see this ID.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct BlobId(pub Uuid);
+
+impl BlobId {
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+impl Default for BlobId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl std::fmt::Display for BlobId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 /// Payload returned by every service's `/healthz` endpoint.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Health {

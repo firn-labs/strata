@@ -1,17 +1,15 @@
 //! Classification-driven storage placement (STORE-04).
 //!
-//! Content enters and leaves Strata here: `PUT`/`GET
-//! /documents/{id}/content`. On every upload the server derives the target
-//! backend from the document's confidentiality tier and the placement
-//! policy — callers never pick a medium (STORE-01) — and encrypts the bytes
-//! with the operator-owned key before they reach any backend the policy
-//! says must not see plaintext.
+//! For every upload the server derives the target backend from the
+//! document's confidentiality tier and the placement policy — callers never
+//! pick a medium (STORE-01) — and encrypts the bytes with the operator-owned
+//! key before they reach any backend the policy says must not see plaintext.
 //!
 //! Reclassifying a document (`PUT /documents/{id}/classification`) re-checks
-//! its stored blob against the new tier: a blob whose current placement the
-//! new tier forbids is moved (and re-encrypted) before the request returns,
-//! so the invariant "placement always satisfies the classification" never
-//! holds only eventually.
+//! the blobs of *all* its versions against the new tier: a blob whose
+//! placement the new tier forbids is moved (and re-encrypted) before the
+//! request returns, so the invariant "placement always satisfies the
+//! classification" never holds only eventually.
 //!
 //! The policy itself is administered at runtime via `GET`/`PUT
 //! /policy/placement`, mirroring the status policy.
@@ -19,21 +17,21 @@
 use std::sync::Arc;
 
 use axum::Json;
-use axum::body::Bytes;
 use axum::extract::{Path, State};
-use axum::http::header;
-use jiff::Timestamp;
 use serde::Deserialize;
+use serde_json::json;
+use sqlx::PgConnection;
 use strata_common::{
-    BackendLocation, BlobPlacement, ClassificationChange, Confidentiality, DocumentAction,
+    Actor, BackendLocation, BlobId, ClassificationChange, Confidentiality, DocumentAction,
     DocumentId, PlacementDecision, PlacementPolicy,
 };
-use strata_storage::StorageProvider;
+use strata_storage::{BlobReader, StorageError, StorageProvider};
 
-use crate::AppState;
-use crate::documents::{DocumentRecord, authorize};
+use crate::content::{self, StoredBlob};
+use crate::documents::{self, DocumentRecord};
 use crate::error::ApiError;
 use crate::identity::Principal;
+use crate::{AppState, audit, policy};
 
 /// One storage medium attached to the server.
 ///
@@ -50,11 +48,11 @@ pub struct StorageBackend {
 
 /// Pick the backend for a blob of `tier`: the first configured backend the
 /// placement policy allows, together with the policy's conditions.
-fn place(
-    state: &AppState,
+pub(crate) fn place<'a>(
+    state: &'a AppState,
+    policy: &PlacementPolicy,
     tier: Confidentiality,
-) -> Result<(&StorageBackend, PlacementDecision), ApiError> {
-    let policy = state.placement.read().expect("placement lock poisoned");
+) -> Result<(&'a StorageBackend, PlacementDecision), ApiError> {
     state
         .backends
         .iter()
@@ -69,7 +67,10 @@ fn place(
 /// Look up the backend a recorded placement points at. Missing means the
 /// deployment detached a backend that still holds blobs — an operator
 /// error we surface loudly rather than mask.
-fn backend_named<'a>(state: &'a AppState, name: &str) -> Result<&'a StorageBackend, ApiError> {
+pub(crate) fn backend_named<'a>(
+    state: &'a AppState,
+    name: &str,
+) -> Result<&'a StorageBackend, ApiError> {
     state
         .backends
         .iter()
@@ -77,122 +78,48 @@ fn backend_named<'a>(state: &'a AppState, name: &str) -> Result<&'a StorageBacke
         .ok_or_else(|| ApiError::BackendDetached(name.to_owned()))
 }
 
-/// Best-effort removal of a blob that placement moved away from `backend`.
-/// A missing blob is fine (the move is what mattered); other failures are
-/// logged, not fatal — the bytes were already re-placed correctly.
-async fn evict(backend: &StorageBackend, id: DocumentId) {
-    if let Err(error) = backend.provider.delete(id).await
-        && !matches!(error, strata_storage::StorageError::NotFound(_))
-    {
-        tracing::warn!(%id, backend = %backend.name, %error, "failed to remove superseded blob");
+/// Write `plaintext` to `backend` as a new blob, encrypting if required.
+pub(crate) async fn write(
+    state: &AppState,
+    backend: &StorageBackend,
+    decision: PlacementDecision,
+    plaintext: BlobReader,
+) -> Result<BlobId, ApiError> {
+    let id = BlobId::new();
+    let data = if decision.encrypt {
+        state.operator_key.encrypt(id, plaintext)
+    } else {
+        plaintext
+    };
+    backend.provider.put(id, data).await?;
+    Ok(id)
+}
+
+/// Best-effort removal of a blob no document points at (any more).
+pub(crate) async fn discard(state: &AppState, backend: &str, id: BlobId) {
+    let result = match backend_named(state, backend) {
+        Ok(backend) => backend.provider.delete(id).await.map_err(ApiError::from),
+        Err(error) => Err(error),
+    };
+    if let Err(error) = result {
+        tracing::warn!(%id, backend, %error, "failed to remove unused blob");
     }
 }
 
-/// Destroy a document's stored bytes as part of destroying the document
-/// (used by the retention engine, PRESERVE-06/08). A blob that is already
-/// gone is tolerated — absence is the goal — but a detached backend or a
-/// failing medium is a real error the caller must see.
-pub(crate) async fn destroy_blob(
-    state: &AppState,
-    id: DocumentId,
-    placement: &BlobPlacement,
-) -> Result<(), ApiError> {
-    let backend = backend_named(state, &placement.backend)?;
-    match backend.provider.delete(id).await {
+/// Destroy stored bytes as part of destroying a document (used by the
+/// retention engine, PRESERVE-06/08). A blob that is already gone is
+/// tolerated — absence is the goal — but a detached backend or a failing
+/// medium is a real error the caller must see.
+pub(crate) async fn destroy(state: &AppState, blob: &StoredBlob) -> Result<(), ApiError> {
+    let backend = backend_named(state, &blob.backend)?;
+    match backend.provider.delete(blob.id).await {
         Ok(()) => Ok(()),
-        Err(strata_storage::StorageError::NotFound(_)) => {
+        Err(StorageError::NotFound(id)) => {
             tracing::warn!(%id, backend = %backend.name, "blob already missing at deletion time");
             Ok(())
         }
         Err(error) => Err(error.into()),
     }
-}
-
-/// `PUT /documents/{id}/content` — store the document's content.
-///
-/// The body is the raw content. Placement and encryption are derived from
-/// the document's classification; a re-upload that lands on a different
-/// backend removes the superseded blob.
-pub async fn upload(
-    State(state): State<Arc<AppState>>,
-    Principal(actor): Principal,
-    Path(id): Path<DocumentId>,
-    body: Bytes,
-) -> Result<Json<DocumentRecord>, ApiError> {
-    // Authorize and snapshot under the lock, then do storage I/O without it
-    // (the state lock must never be held across an await).
-    let (tier, previous) = {
-        let documents = state.documents.read().expect("documents lock poisoned");
-        let record = documents.get(&id).ok_or(ApiError::DocumentNotFound(id))?;
-        authorize(&state, record, DocumentAction::Edit, &actor)?;
-        (record.classification, record.content.clone())
-    };
-
-    let now = Timestamp::now();
-    let (backend, decision) = place(&state, tier)?;
-    let stored = if decision.encrypt {
-        state.operator_key.encrypt(&body)
-    } else {
-        body.to_vec()
-    };
-    backend.provider.put(id, &stored).await?;
-
-    if let Some(previous) = &previous
-        && previous.backend != backend.name
-        && let Ok(old) = backend_named(&state, &previous.backend)
-    {
-        evict(old, id).await;
-    }
-
-    let placement = BlobPlacement {
-        backend: backend.name.clone(),
-        location: backend.location,
-        encrypted: decision.encrypt,
-        size: body.len() as u64,
-        stored_by: actor.user,
-        stored_at: now,
-    };
-
-    let mut documents = state.documents.write().expect("documents lock poisoned");
-    let record = documents
-        .get_mut(&id)
-        .ok_or(ApiError::DocumentNotFound(id))?;
-    record.content = Some(placement);
-    record.updated_at = now;
-    Ok(Json(record.clone()))
-}
-
-/// `GET /documents/{id}/content` — retrieve the document's content.
-///
-/// Bytes come back decrypted regardless of how placement stored them;
-/// encryption at rest is a storage concern, never a caller's.
-pub async fn download(
-    State(state): State<Arc<AppState>>,
-    Principal(actor): Principal,
-    Path(id): Path<DocumentId>,
-) -> Result<impl axum::response::IntoResponse, ApiError> {
-    let placement = {
-        let documents = state.documents.read().expect("documents lock poisoned");
-        let record = documents.get(&id).ok_or(ApiError::DocumentNotFound(id))?;
-        authorize(&state, record, DocumentAction::View, &actor)?;
-        record.content.clone().ok_or(ApiError::NoContent(id))?
-    };
-
-    let backend = backend_named(&state, &placement.backend)?;
-    let stored = backend.provider.get(id).await?;
-    let content = if placement.encrypted {
-        state
-            .operator_key
-            .decrypt(&stored)
-            .ok_or(ApiError::UnreadableBlob(id))?
-    } else {
-        stored
-    };
-
-    Ok((
-        [(header::CONTENT_TYPE, "application/octet-stream")],
-        content,
-    ))
 }
 
 #[derive(Debug, Deserialize)]
@@ -204,132 +131,109 @@ pub struct ReclassifyRequest {
 
 /// `PUT /documents/{id}/classification` — change the confidentiality tier.
 ///
-/// Requires `classify` permission at the document's current status. When the
-/// document has stored content whose placement the new tier no longer
-/// permits — wrong backend, or missing encryption — the blob is moved and
-/// re-encrypted as part of this request. If no attached backend may hold the
-/// new tier, the reclassification is refused entirely.
+/// Requires `classify` permission at the document's current status. Blobs
+/// whose placement the new tier no longer permits — wrong backend, or
+/// missing encryption — are moved and re-encrypted as part of this request.
+/// If no attached backend may hold the new tier, the reclassification is
+/// refused entirely.
 pub async fn reclassify(
     State(state): State<Arc<AppState>>,
     Principal(actor): Principal,
     Path(id): Path<DocumentId>,
     Json(body): Json<ReclassifyRequest>,
 ) -> Result<Json<DocumentRecord>, ApiError> {
-    let now = Timestamp::now();
-
-    // Apply the metadata change under the lock; plan the blob move first so
-    // an impossible placement refuses the whole request up front.
-    let move_plan = {
-        let mut documents = state.documents.write().expect("documents lock poisoned");
-        let record = documents
-            .get_mut(&id)
-            .ok_or(ApiError::DocumentNotFound(id))?;
-        authorize(&state, record, DocumentAction::Classify, &actor)?;
-
-        if record.classification == body.to {
-            return Ok(Json(record.clone()));
-        }
-
-        let move_plan = match &record.content {
-            Some(current) => {
-                let policy = state.placement.read().expect("placement lock poisoned");
-                let still_compliant = policy
-                    .decide(body.to, current.location)
-                    .is_some_and(|decision| decision.encrypt == current.encrypted);
-                drop(policy);
-                if still_compliant {
-                    None
-                } else {
-                    // Errors here (no backend for the new tier) leave the
-                    // document untouched.
-                    let (target, decision) = place(&state, body.to)?;
-                    Some((current.clone(), target.name.clone(), decision))
+    crate::uninterrupted(async move {
+        let mut tx = state.pool.begin().await?;
+        let mut written = Vec::new();
+        match apply(&state, &mut tx, &actor, id, body, &mut written).await {
+            Ok((record, superseded)) => {
+                tx.commit().await?;
+                for blob in superseded {
+                    discard(&state, &blob.backend, blob.id).await;
                 }
+                Ok(Json(record))
             }
-            None => None,
-        };
-
-        record.classification_history.push(ClassificationChange {
-            from: record.classification,
-            to: body.to,
-            by: actor.user.clone(),
-            at: now,
-            comment: body.comment,
-        });
-        record.classification = body.to;
-        record.updated_at = now;
-        move_plan
-    };
-
-    if let Some((current, target_name, decision)) = move_plan {
-        let source = backend_named(&state, &current.backend)?;
-        let stored = source.provider.get(id).await?;
-        let plaintext = if current.encrypted {
-            state
-                .operator_key
-                .decrypt(&stored)
-                .ok_or(ApiError::UnreadableBlob(id))?
-        } else {
-            stored
-        };
-
-        let target = backend_named(&state, &target_name)?;
-        let restored = if decision.encrypt {
-            state.operator_key.encrypt(&plaintext)
-        } else {
-            plaintext.clone()
-        };
-        target.provider.put(id, &restored).await?;
-        if current.backend != target.name {
-            evict(source, id).await;
+            Err(error) => {
+                // Nothing was committed: the old blobs still apply, the
+                // copies made so far do not.
+                tx.rollback().await.ok();
+                for (backend, blob) in written {
+                    discard(&state, &backend, blob).await;
+                }
+                Err(error)
+            }
         }
+    })
+    .await
+}
 
-        let mut documents = state.documents.write().expect("documents lock poisoned");
-        let record = documents
-            .get_mut(&id)
-            .ok_or(ApiError::DocumentNotFound(id))?;
-        record.content = Some(BlobPlacement {
+/// Reclassify within `conn`'s transaction. Moved blobs are *copied* here and
+/// noted in `written`; the caller removes the returned originals once the
+/// change is committed, so a crash in between never loses content.
+async fn apply(
+    state: &AppState,
+    conn: &mut PgConnection,
+    actor: &Actor,
+    id: DocumentId,
+    body: ReclassifyRequest,
+    written: &mut Vec<(String, BlobId)>,
+) -> Result<(DocumentRecord, Vec<StoredBlob>), ApiError> {
+    let mut record =
+        documents::lock_authorized(&mut *conn, id, DocumentAction::Classify, actor).await?;
+    if record.classification == body.to {
+        return Ok((record, Vec::new()));
+    }
+
+    let policy: PlacementPolicy = policy::current(&mut *conn).await?;
+    let mut superseded = Vec::new();
+    for blob in content::blobs_of(&mut *conn, id).await? {
+        let still_compliant = policy
+            .decide(body.to, blob.location)
+            .is_some_and(|decision| decision.encrypt == blob.encrypted);
+        if still_compliant {
+            continue;
+        }
+        let (target, decision) = place(state, &policy, body.to)?;
+        let plaintext = content::open(state, id, &blob).await?;
+        let copy = write(state, target, decision, plaintext).await?;
+        written.push((target.name.clone(), copy));
+
+        let moved = StoredBlob {
+            id: copy,
             backend: target.name.clone(),
             location: target.location,
             encrypted: decision.encrypt,
-            size: plaintext.len() as u64,
-            stored_by: current.stored_by,
-            stored_at: current.stored_at,
-        });
-        return Ok(Json(record.clone()));
+            ..blob.clone()
+        };
+        content::insert_blob(&mut *conn, &moved).await?;
+        sqlx::query("UPDATE document_versions SET blob = $2 WHERE blob = $1")
+            .bind(blob.id.0)
+            .bind(moved.id.0)
+            .execute(&mut *conn)
+            .await?;
+        sqlx::query("DELETE FROM blobs WHERE id = $1")
+            .bind(blob.id.0)
+            .execute(&mut *conn)
+            .await?;
+        superseded.push(blob);
     }
 
-    let documents = state.documents.read().expect("documents lock poisoned");
-    let record = documents.get(&id).ok_or(ApiError::DocumentNotFound(id))?;
-    Ok(Json(record.clone()))
-}
+    let now = strata_db::now();
+    let change = ClassificationChange {
+        from: record.classification,
+        to: body.to,
+        by: actor.user.clone(),
+        at: now,
+        comment: body.comment,
+    };
+    let details = json!({ "change": change, "blobs_moved": superseded.len() });
+    record.classification_history.push(change);
+    record.classification = body.to;
+    record.updated_at = now;
+    documents::save(&mut *conn, &record).await?;
+    let action = "classification.changed";
+    audit::record(&mut *conn, &actor.user, action, Some(id.0), details).await?;
 
-/// `GET /policy/placement` — the placement policy currently in force.
-pub async fn policy_show(
-    State(state): State<Arc<AppState>>,
-    Principal(_actor): Principal,
-) -> Json<PlacementPolicy> {
-    Json(
-        state
-            .placement
-            .read()
-            .expect("placement lock poisoned")
-            .clone(),
-    )
-}
-
-/// `PUT /policy/placement` — replace the policy; takes effect immediately.
-///
-/// Applies to placements decided from now on; existing blobs are re-placed
-/// when their document is next reclassified or re-uploaded. Any
-/// authenticated caller may do this for now, like the status policy, until
-/// real roles land (ACCESS-09).
-pub async fn policy_replace(
-    State(state): State<Arc<AppState>>,
-    Principal(actor): Principal,
-    Json(policy): Json<PlacementPolicy>,
-) -> Json<PlacementPolicy> {
-    tracing::info!(by = %actor.user, tiers = policy.rules.len(), "placement policy replaced");
-    *state.placement.write().expect("placement lock poisoned") = policy.clone();
-    Json(policy)
+    let record = documents::load_locked(conn, id).await?;
+    Ok((record, superseded))
 }

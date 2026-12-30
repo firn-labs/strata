@@ -19,13 +19,16 @@ mod memory;
 pub use local_fs::LocalFsProvider;
 pub use memory::MemoryProvider;
 
-use strata_common::DocumentId;
+use std::pin::Pin;
+
+use strata_common::BlobId;
+use tokio::io::AsyncRead;
 
 /// Errors a storage provider can produce.
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
-    #[error("blob for document {0} was not found")]
-    NotFound(DocumentId),
+    #[error("blob {0} was not found")]
+    NotFound(BlobId),
     #[error("storage backend I/O error: {0}")]
     Io(#[from] std::io::Error),
     #[error("storage backend error: {0}")]
@@ -34,7 +37,10 @@ pub enum StorageError {
 
 pub type Result<T> = std::result::Result<T, StorageError>;
 
-/// A storage backend that can persist and retrieve document blobs.
+/// The bytes of a blob, streamed so that content never has to fit in memory.
+pub type BlobReader = Pin<Box<dyn AsyncRead + Send>>;
+
+/// A storage backend that can persist and retrieve blobs.
 ///
 /// Implementations must be safe to share across the async runtime.
 /// Versioning, metadata, and permissions are *not* handled here — they are
@@ -44,16 +50,20 @@ pub trait StorageProvider: Send + Sync {
     /// Human-readable name of the backend (used in logs and health output).
     fn name(&self) -> &'static str;
 
-    /// Persist the blob for a document, overwriting any existing blob.
-    async fn put(&self, id: DocumentId, bytes: &[u8]) -> Result<()>;
+    /// Persist a new blob, reading `data` to its end.
+    ///
+    /// All or nothing: when `data` or the medium fails midway, no blob may
+    /// be left behind under `id`. Blobs are never overwritten — the server
+    /// uses a fresh ID for every write.
+    async fn put(&self, id: BlobId, data: BlobReader) -> Result<()>;
 
-    /// Retrieve the blob for a document.
-    async fn get(&self, id: DocumentId) -> Result<Vec<u8>>;
+    /// Open a blob for reading.
+    async fn get(&self, id: BlobId) -> Result<BlobReader>;
 
-    /// Delete the blob for a document. Deleting a missing blob is an error
-    /// so that retention bookkeeping (Löschnachweis) stays truthful.
-    async fn delete(&self, id: DocumentId) -> Result<()>;
+    /// Delete a blob. Deleting a missing blob is an error so that retention
+    /// bookkeeping (Löschnachweis) stays truthful.
+    async fn delete(&self, id: BlobId) -> Result<()>;
 
-    /// Check whether a blob exists for a document.
-    async fn exists(&self, id: DocumentId) -> Result<bool>;
+    /// Check whether a blob exists.
+    async fn exists(&self, id: BlobId) -> Result<bool>;
 }

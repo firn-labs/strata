@@ -31,16 +31,19 @@ pub enum DocumentAction {
     SetRetention,
     /// Change the document's confidentiality classification (STORE-04).
     Classify,
+    /// Read the document's audit trail (STORE-12).
+    ViewAudit,
 }
 
 impl DocumentAction {
-    pub const ALL: [DocumentAction; 6] = [
+    pub const ALL: [DocumentAction; 7] = [
         DocumentAction::View,
         DocumentAction::Edit,
         DocumentAction::Delete,
         DocumentAction::ChangeStatus,
         DocumentAction::SetRetention,
         DocumentAction::Classify,
+        DocumentAction::ViewAudit,
     ];
 }
 
@@ -116,6 +119,8 @@ impl StatusPolicy {
 
     /// The policy shipped as the initial server configuration.
     ///
+    /// The owner may read the audit trail in every status (STORE-12).
+    ///
     /// - **Draft**: private to the owner, who also classifies it (STORE-04).
     /// - **In use**: anyone may view and edit (dossier-level ACLs narrow this
     ///   later, STORE-09); only the owner moves it on or reclassifies it.
@@ -140,6 +145,7 @@ impl StatusPolicy {
                 (Edit, vec![Owner]),
                 (ChangeStatus, vec![Owner]),
                 (Classify, vec![Owner]),
+                (ViewAudit, vec![Owner]),
             ]),
         );
         rules.insert(
@@ -149,6 +155,7 @@ impl StatusPolicy {
                 (Edit, vec![Anyone]),
                 (ChangeStatus, vec![Owner]),
                 (Classify, vec![Owner]),
+                (ViewAudit, vec![Owner]),
             ]),
         );
         rules.insert(
@@ -157,6 +164,7 @@ impl StatusPolicy {
                 (View, vec![Anyone]),
                 (ChangeStatus, vec![Owner]),
                 (SetRetention, vec![Owner]),
+                (ViewAudit, vec![Owner]),
             ]),
         );
         rules.insert(
@@ -166,6 +174,7 @@ impl StatusPolicy {
                 (Delete, vec![Owner]),
                 (ChangeStatus, vec![Owner]),
                 (SetRetention, vec![Owner]),
+                (ViewAudit, vec![Owner]),
             ]),
         );
 

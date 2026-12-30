@@ -10,11 +10,12 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use strata_workflow::{AppState, app};
 use tower::ServiceExt;
 
-fn server() -> Router {
-    app(Arc::new(AppState::new()))
+fn server(pool: PgPool) -> Router {
+    app(Arc::new(AppState::new(pool)))
 }
 
 /// Send one request as `user` (with optional comma-separated groups) and
@@ -101,17 +102,17 @@ async fn trigger_run(
     .await
 }
 
-#[tokio::test]
-async fn requests_without_identity_are_rejected() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn requests_without_identity_are_rejected(pool: PgPool) {
+    let server = server(pool);
     let (status, body) = send(&server, "GET", "/flows", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(body["error"].as_str().unwrap().contains("x-strata-user"));
 }
 
-#[tokio::test]
-async fn registered_flows_can_be_listed_and_fetched() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn registered_flows_can_be_listed_and_fetched(pool: PgPool) {
+    let server = server(pool);
     let flow = register_flow(&server, invoice_flow()).await;
     let id = flow["id"].as_str().unwrap();
 
@@ -132,9 +133,9 @@ async fn registered_flows_can_be_listed_and_fetched() {
     assert_eq!(fetched["nodes"].as_array().unwrap().len(), 4);
 }
 
-#[tokio::test]
-async fn structurally_broken_flows_are_rejected_at_registration() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn structurally_broken_flows_are_rejected_at_registration(pool: PgPool) {
+    let server = server(pool);
     let (status, body) = send(
         &server,
         "POST",
@@ -151,9 +152,9 @@ async fn structurally_broken_flows_are_rejected_at_registration() {
     assert!(body["error"].as_str().unwrap().contains("trigger"));
 }
 
-#[tokio::test]
-async fn a_run_records_trigger_inputs_decisions_outcomes_and_timestamps() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn a_run_records_trigger_inputs_decisions_outcomes_and_timestamps(pool: PgPool) {
+    let server = server(pool);
     let flow = register_flow(&server, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap();
 
@@ -188,9 +189,9 @@ async fn a_run_records_trigger_inputs_decisions_outcomes_and_timestamps() {
     assert!(run["finished_at"].is_string());
 }
 
-#[tokio::test]
-async fn the_small_invoice_takes_the_other_branch() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn the_small_invoice_takes_the_other_branch(pool: PgPool) {
+    let server = server(pool);
     let flow = register_flow(&server, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap();
 
@@ -204,9 +205,9 @@ async fn the_small_invoice_takes_the_other_branch() {
     assert_eq!(visited, ["upload", "big?", "file"]);
 }
 
-#[tokio::test]
-async fn a_failing_run_is_traced_up_to_the_failing_step() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn a_failing_run_is_traced_up_to_the_failing_step(pool: PgPool) {
+    let server = server(pool);
     let flow = register_flow(&server, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap();
 
@@ -228,9 +229,9 @@ async fn a_failing_run_is_traced_up_to_the_failing_step() {
     );
 }
 
-#[tokio::test]
-async fn run_history_is_queryable_per_flow_and_filterable_by_status() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn run_history_is_queryable_per_flow_and_filterable_by_status(pool: PgPool) {
+    let server = server(pool);
     let flow = register_flow(&server, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap();
 
@@ -268,9 +269,9 @@ async fn run_history_is_queryable_per_flow_and_filterable_by_status() {
     assert_eq!(failed[0]["triggered_by"], "erin");
 }
 
-#[tokio::test]
-async fn a_single_run_is_retrievable_with_its_full_trace() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn a_single_run_is_retrievable_with_its_full_trace(pool: PgPool) {
+    let server = server(pool);
     let flow = register_flow(&server, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap();
 
@@ -301,9 +302,9 @@ async fn a_single_run_is_retrievable_with_its_full_trace() {
     assert!(body["error"].as_str().unwrap().contains("not found"));
 }
 
-#[tokio::test]
-async fn only_trigger_nodes_start_runs() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn only_trigger_nodes_start_runs(pool: PgPool) {
+    let server = server(pool);
     let flow = register_flow(&server, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap();
 
@@ -335,9 +336,9 @@ async fn only_trigger_nodes_start_runs() {
     assert!(body["error"].as_str().unwrap().contains("no node"));
 }
 
-#[tokio::test]
-async fn runs_against_unknown_flows_are_not_found() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn runs_against_unknown_flows_are_not_found(pool: PgPool) {
+    let server = server(pool);
     let (status, _) = send(
         &server,
         "POST",

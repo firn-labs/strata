@@ -9,12 +9,14 @@ authors.workspace = true
 
 [dependencies]
 strata-common.workspace = true
+strata-db.workspace = true
 
 anyhow.workspace = true
 axum.workspace = true
 jiff.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sqlx.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

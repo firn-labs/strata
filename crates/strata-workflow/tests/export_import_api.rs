@@ -12,11 +12,26 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use strata_workflow::{AppState, app};
 use tower::ServiceExt;
 
-fn server() -> Router {
-    app(Arc::new(AppState::new()))
+fn server(pool: PgPool) -> Router {
+    app(Arc::new(AppState::new(pool)))
+}
+
+/// Another engine with a database of its own (a separate schema).
+async fn second_server(pool: &PgPool) -> Router {
+    sqlx::query("CREATE SCHEMA second")
+        .execute(pool)
+        .await
+        .unwrap();
+    let options = pool.connect_options().as_ref().clone();
+    let second = PgPool::connect_with(options.options([("search_path", "second")]))
+        .await
+        .unwrap();
+    strata_workflow::MIGRATOR.run(&second).await.unwrap();
+    server(second)
 }
 
 /// Send one request as `user` (with optional comma-separated groups) and
@@ -134,9 +149,9 @@ fn trace_fingerprint(run: &Value) -> Vec<Value> {
         .collect()
 }
 
-#[tokio::test]
-async fn exports_wrap_flows_in_the_versioned_envelope() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn exports_wrap_flows_in_the_versioned_envelope(pool: PgPool) {
+    let server = server(pool);
     register_flow(&server, invoice_flow()).await;
     let flow = register_flow(&server, archive_flow()).await;
 
@@ -166,17 +181,17 @@ async fn exports_wrap_flows_in_the_versioned_envelope() {
     assert_eq!(single["flows"][0], flow);
 }
 
-#[tokio::test]
-async fn a_round_trip_preserves_definitions_and_behavior() {
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn a_round_trip_preserves_definitions_and_behavior(pool: PgPool) {
     // Engine A: the system being replaced.
-    let source = server();
+    let source = server(pool.clone());
     let flow = register_flow(&source, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap().to_owned();
     register_flow(&source, archive_flow()).await;
     let exported = export_all(&source).await;
 
     // Engine B: a fresh installation.
-    let target = server();
+    let target = second_server(&pool).await;
     let (status, report) = import(&target, "/flows/import", exported.clone()).await;
     assert_eq!(status, StatusCode::OK, "{report}");
     assert_eq!(report["imported"].as_array().unwrap().len(), 2);
@@ -206,9 +221,9 @@ async fn a_round_trip_preserves_definitions_and_behavior() {
     }
 }
 
-#[tokio::test]
-async fn imports_reject_foreign_formats_and_unknown_versions() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn imports_reject_foreign_formats_and_unknown_versions(pool: PgPool) {
+    let server = server(pool);
 
     let (status, body) = import(
         &server,
@@ -229,9 +244,9 @@ async fn imports_reject_foreign_formats_and_unknown_versions() {
     assert!(body["error"].as_str().unwrap().contains("version"));
 }
 
-#[tokio::test]
-async fn a_broken_flow_rejects_the_whole_import() {
-    let source = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn a_broken_flow_rejects_the_whole_import(pool: PgPool) {
+    let source = server(pool.clone());
     register_flow(&source, invoice_flow()).await;
     let mut envelope = export_all(&source).await;
 
@@ -244,7 +259,7 @@ async fn a_broken_flow_rejects_the_whole_import() {
         "edges": [ { "from": "start", "to": "nowhere" } ]
     }));
 
-    let target = server();
+    let target = second_server(&pool).await;
     let (status, body) = import(&target, "/flows/import", envelope).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body["error"].as_str().unwrap().contains("nowhere"));
@@ -254,22 +269,22 @@ async fn a_broken_flow_rejects_the_whole_import() {
     assert_eq!(all.as_array().unwrap().len(), 0);
 }
 
-#[tokio::test]
-async fn duplicate_ids_within_one_envelope_are_rejected() {
-    let source = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn duplicate_ids_within_one_envelope_are_rejected(pool: PgPool) {
+    let source = server(pool.clone());
     register_flow(&source, invoice_flow()).await;
     let mut envelope = export_all(&source).await;
     let twin = envelope["flows"][0].clone();
     envelope["flows"].as_array_mut().unwrap().push(twin);
 
-    let (status, body) = import(&server(), "/flows/import", envelope).await;
+    let (status, body) = import(&second_server(&pool).await, "/flows/import", envelope).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
     assert!(body["error"].as_str().unwrap().contains("more than once"));
 }
 
-#[tokio::test]
-async fn conflicting_imports_fail_replace_or_skip_explicitly() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn conflicting_imports_fail_replace_or_skip_explicitly(pool: PgPool) {
+    let server = server(pool);
     register_flow(&server, invoice_flow()).await;
     let mut envelope = export_all(&server).await;
 
@@ -296,9 +311,9 @@ async fn conflicting_imports_fail_replace_or_skip_explicitly() {
     assert_eq!(all[0]["name"], "Incoming invoices v2");
 }
 
-#[tokio::test]
-async fn export_and_import_require_identity() {
-    let server = server();
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn export_and_import_require_identity(pool: PgPool) {
+    let server = server(pool);
     for (method, uri) in [
         ("GET", "/flows/export"),
         ("POST", "/flows/import"),

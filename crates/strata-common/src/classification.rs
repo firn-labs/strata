@@ -200,6 +200,11 @@ pub struct BlobPlacement {
     pub encrypted: bool,
     /// Size of the plaintext content in bytes.
     pub size: u64,
+    /// SHA-256 of the content as uploaded, in hex.
+    pub sha256: String,
+    /// Media type of the content, detected from its first bytes or, failing
+    /// that, as declared by the uploader.
+    pub content_type: String,
     /// User whose upload produced the current bytes.
     pub stored_by: String,
     pub stored_at: Timestamp,

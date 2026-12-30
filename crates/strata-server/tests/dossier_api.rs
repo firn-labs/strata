@@ -11,11 +11,12 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use strata_server::{AppState, app};
 use tower::ServiceExt;
 
-fn server() -> Router {
-    app(Arc::new(AppState::new()))
+fn server(pool: PgPool) -> Router {
+    app(Arc::new(AppState::new(pool)))
 }
 
 /// Send one request as `user` (with optional comma-separated groups) and
@@ -108,9 +109,9 @@ async fn add_document_entry(
     .await
 }
 
-#[tokio::test]
-async fn dossiers_start_private_to_their_creator_with_their_metadata() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn dossiers_start_private_to_their_creator_with_their_metadata(pool: PgPool) {
+    let server = server(pool);
     let (status, dossier) = send(
         &server,
         "POST",
@@ -143,9 +144,9 @@ async fn dossiers_start_private_to_their_creator_with_their_metadata() {
     assert_eq!(status, StatusCode::NOT_FOUND, "existence must not leak");
 }
 
-#[tokio::test]
-async fn one_document_appears_in_many_dossiers_by_reference() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn one_document_appears_in_many_dossiers_by_reference(pool: PgPool) {
+    let server = server(pool);
     let doc = create_active_document(&server, "alice", "framework contract").await;
     let file_a = create_dossier(&server, "alice", "Client A").await;
     let file_b = create_dossier(&server, "alice", "Client B").await;
@@ -205,9 +206,9 @@ async fn one_document_appears_in_many_dossiers_by_reference() {
     assert_eq!(doc_still_there["id"], doc, "document itself is untouched");
 }
 
-#[tokio::test]
-async fn dossiers_reference_external_and_physical_records() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn dossiers_reference_external_and_physical_records(pool: PgPool) {
+    let server = server(pool);
     let dossier = create_dossier(&server, "alice", "Property purchase").await;
     let id = dossier["id"].as_str().unwrap();
 
@@ -234,9 +235,9 @@ async fn dossiers_reference_external_and_physical_records() {
     assert_eq!(entry["added_by"], "alice");
 }
 
-#[tokio::test]
-async fn documents_the_caller_cannot_view_cannot_be_filed() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn documents_the_caller_cannot_view_cannot_be_filed(pool: PgPool) {
+    let server = server(pool);
     // Bob's draft is invisible to alice under the baseline policy.
     let (_, draft) = send(
         &server,
@@ -265,9 +266,9 @@ async fn documents_the_caller_cannot_view_cannot_be_filed() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-#[tokio::test]
-async fn dossier_metadata_is_user_extendable() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn dossier_metadata_is_user_extendable(pool: PgPool) {
+    let server = server(pool);
     let dossier = create_dossier(&server, "alice", "HR file Miller").await;
     let id = dossier["id"].as_str().unwrap();
 
@@ -302,9 +303,9 @@ async fn dossier_metadata_is_user_extendable() {
     );
 }
 
-#[tokio::test]
-async fn teams_administer_their_dossiers_through_the_acl() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn teams_administer_their_dossiers_through_the_acl(pool: PgPool) {
+    let server = server(pool);
     let dossier = create_dossier(&server, "alice", "Team space").await;
     let id = dossier["id"].as_str().unwrap();
 
@@ -378,9 +379,9 @@ async fn teams_administer_their_dossiers_through_the_acl() {
     assert_eq!(status, StatusCode::OK);
 }
 
-#[tokio::test]
-async fn per_entry_access_narrows_visibility_inside_a_shared_dossier() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn per_entry_access_narrows_visibility_inside_a_shared_dossier(pool: PgPool) {
+    let server = server(pool);
     let dossier = create_dossier(&server, "alice", "Project Aurora").await;
     let id = dossier["id"].as_str().unwrap();
 
@@ -467,9 +468,9 @@ async fn per_entry_access_narrows_visibility_inside_a_shared_dossier() {
     assert_eq!(for_carol["hidden_entries"], 0);
 }
 
-#[tokio::test]
-async fn entry_access_administration_requires_manage_rights() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn entry_access_administration_requires_manage_rights(pool: PgPool) {
+    let server = server(pool);
     let dossier = create_dossier(&server, "alice", "Managed file").await;
     let id = dossier["id"].as_str().unwrap();
     send(

@@ -18,7 +18,7 @@ pick up an open issue or start a discussion before building something large.
 ```bash
 cargo fmt --check
 cargo clippy --workspace -- -D warnings
-cargo test --workspace
+cargo test --workspace        # needs DATABASE_URL, see README.md
 cd frontend && npm run lint && npm run check && npm run test:unit -- --run
 ```
 

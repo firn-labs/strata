@@ -24,6 +24,7 @@ architecture implements exactly this; see [architecture.md](../architecture.md).
 | Search | [search.md](search.md) | `SEARCH` |
 | Deliver | [deliver.md](deliver.md) | `DELIVER` |
 | Workflow | [workflow.md](workflow.md) | `WORKFLOW` |
+| Operations | [operations.md](operations.md) | `OPS` |
 
 ## Conventions
 
