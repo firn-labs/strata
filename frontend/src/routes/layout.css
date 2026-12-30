@@ -1,3 +1,139 @@
 @import 'tailwindcss';
-@plugin '@tailwindcss/forms';
-@plugin '@tailwindcss/typography';
+@import '@fontsource-variable/atkinson-hyperlegible-next';
+
+@theme {
+	--font-sans: 'Atkinson Hyperlegible Next Variable', Verdana, sans-serif;
+
+	--color-ink: #15262d;
+	--color-muted: #4d6069;
+	--color-glacier: #0f5c73;
+	--color-glacier-deep: #0b4557;
+	--color-ice: #dce9ed;
+	--color-frost: #f1f5f6;
+	--color-line: #c9d7dc;
+	--color-edge: #7e959e;
+	--color-amber: #8a5200;
+	--color-amber-pale: #fff1d9;
+	--color-alarm: #a32018;
+	--color-alarm-pale: #fdeceb;
+}
+
+@layer base {
+	body {
+		@apply bg-white font-sans text-ink;
+		line-height: 1.45;
+	}
+
+	:focus-visible {
+		outline: 3px solid #e08a1e;
+		outline-offset: 2px;
+	}
+
+	button:not(:disabled) {
+		cursor: pointer;
+	}
+
+	h1 {
+		@apply text-3xl leading-tight font-bold;
+	}
+
+	h2 {
+		@apply text-lg font-bold;
+	}
+}
+
+@layer components {
+	.btn {
+		@apply inline-flex min-h-11 items-center justify-center gap-2 rounded-md border border-edge bg-white px-4 font-medium text-ink no-underline;
+	}
+
+	.btn:hover:not(:disabled) {
+		@apply bg-frost;
+	}
+
+	.btn:disabled {
+		@apply cursor-default opacity-60;
+	}
+
+	.btn-primary {
+		@apply border-glacier bg-glacier font-semibold text-white;
+	}
+
+	.btn-primary:hover:not(:disabled) {
+		@apply bg-glacier-deep;
+	}
+
+	.btn-danger {
+		@apply border-alarm bg-alarm font-semibold text-white;
+	}
+
+	.btn-danger:hover:not(:disabled) {
+		@apply bg-alarm;
+	}
+
+	.btn-icon {
+		@apply inline-flex size-11 shrink-0 items-center justify-center rounded-md text-ink;
+	}
+
+	.btn-icon:hover {
+		@apply bg-ice;
+	}
+
+	.field {
+		@apply min-h-11 w-full rounded-md border border-edge bg-white px-3 text-ink;
+	}
+
+	.label {
+		@apply flex flex-col gap-1 font-medium;
+	}
+
+	.label .field,
+	.hint {
+		font-weight: 400;
+	}
+
+	.hint {
+		@apply text-sm text-muted;
+	}
+
+	.check {
+		@apply size-5 shrink-0;
+		accent-color: var(--color-glacier);
+	}
+
+	.progress {
+		@apply mt-1 block h-2 w-full appearance-none overflow-hidden rounded-full border-0 bg-line;
+	}
+
+	.progress::-webkit-progress-bar {
+		@apply bg-line;
+	}
+
+	.progress::-webkit-progress-value {
+		@apply bg-glacier;
+	}
+
+	.progress::-moz-progress-bar {
+		@apply bg-glacier;
+	}
+
+	.link {
+		@apply text-glacier underline underline-offset-2;
+	}
+
+	.table {
+		@apply w-full border-collapse text-left;
+	}
+
+	.table :is(th, td) {
+		@apply border-b border-line px-3 py-2.5 align-middle;
+	}
+
+	.table thead th {
+		@apply text-sm font-medium text-muted;
+	}
+
+	.table tbody th {
+		font-weight: 400;
+	}
+}

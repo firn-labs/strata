@@ -54,6 +54,14 @@ cd frontend && npm run lint && npm run check && npm run test:unit -- --run
 
 ## Frontend conventions
 
+- Every text goes through `i18n.t` and exists in `src/lib/i18n/en.ts` and `de.ts`; the
+  type checker reports what is missing.
+- API calls live in `src/lib/api.ts`. Show errors with `i18n.error(error, {409: …})`,
+  naming what a status means in that place.
+- Uploaded content is untrusted: never put it into the page as HTML, never open it in
+  a frame.
+- Colors and control styles are defined in `src/routes/layout.css`.
+
 - Svelte 5 runes. Careful with logging inside `$effect`/`$derived` — reads become
   reactive dependencies; only log `$state` after the first `await`.
 - Check the icon registry before adding new SVG icon files.

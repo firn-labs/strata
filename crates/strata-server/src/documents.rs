@@ -133,6 +133,15 @@ pub(crate) fn from_row(row: PgRow) -> Result<DocumentRecord, sqlx::Error> {
     })
 }
 
+async fn load(conn: &mut PgConnection, id: DocumentId) -> Result<DocumentRecord, ApiError> {
+    sqlx::query(select_documents!("WHERE d.id = $1"))
+        .bind(id.0)
+        .try_map(from_row)
+        .fetch_optional(conn)
+        .await?
+        .ok_or(ApiError::DocumentNotFound(id))
+}
+
 /// Load a document the caller may perform `action` on.
 pub(crate) async fn load_authorized(
     conn: &mut PgConnection,
@@ -140,12 +149,7 @@ pub(crate) async fn load_authorized(
     action: DocumentAction,
     actor: &Actor,
 ) -> Result<DocumentRecord, ApiError> {
-    let record = sqlx::query(select_documents!("WHERE d.id = $1"))
-        .bind(id.0)
-        .try_map(from_row)
-        .fetch_optional(&mut *conn)
-        .await?
-        .ok_or(ApiError::DocumentNotFound(id))?;
+    let record = load(&mut *conn, id).await?;
     Access::at(conn, actor, record.folder.as_deref())
         .await?
         .authorize(&record, action)?;
@@ -328,6 +332,7 @@ pub async fn create(
 #[derive(Debug, Deserialize)]
 pub struct UpdateDocument {
     pub title: Option<String>,
+    /// Empty text clears the type; the same goes for the team.
     pub doc_type: Option<String>,
     pub team: Option<String>,
     pub keywords: Option<Vec<String>>,
@@ -360,10 +365,10 @@ pub async fn update(
         record.title = title;
     }
     if let Some(doc_type) = body.doc_type {
-        record.doc_type = Some(doc_type);
+        record.doc_type = Some(doc_type).filter(|value| !value.is_empty());
     }
     if let Some(team) = body.team {
-        record.team = Some(team);
+        record.team = Some(team).filter(|value| !value.is_empty());
     }
     if let Some(keywords) = body.keywords {
         record.keywords = keywords;
@@ -492,9 +497,15 @@ pub async fn set_owner(
 pub struct ListQuery {
     /// Only return documents currently in this status.
     pub status: Option<DocumentStatus>,
+    /// Only documents filed directly in this folder, not in those below.
+    pub folder: Option<String>,
+    /// Only documents outside any folder.
+    #[serde(default)]
+    pub unfiled: bool,
 }
 
-/// `GET /documents[?status=...]` — list the documents the caller may view.
+/// `GET /documents[?status=…&folder=…&unfiled=true]` — list the documents
+/// the caller may view.
 ///
 /// The status filter is what lets the archive stay one central, queryable
 /// place (PRESERVE-05) instead of a separate silo.
@@ -503,12 +514,18 @@ pub async fn list(
     Principal(actor): Principal,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Vec<DocumentRecord>>, ApiError> {
+    let folder = query.folder.as_deref().map(normalize_folder).transpose()?;
     let mut conn = state.pool.acquire().await?;
     let access = Access::everywhere(&mut conn, &actor).await?;
     let mut records = sqlx::query(select_documents!(
-        "WHERE $1::text IS NULL OR d.status = $1 ORDER BY d.created_at, d.id"
+        "WHERE ($1::text IS NULL OR d.status = $1)
+           AND ($2::text IS NULL OR d.folder = $2)
+           AND (NOT $3 OR d.folder IS NULL)
+         ORDER BY d.created_at, d.id"
     ))
     .bind(query.status.map(|status| status.to_string()))
+    .bind(folder)
+    .bind(query.unfiled)
     .try_map(from_row)
     .fetch_all(&mut *conn)
     .await?;
@@ -517,16 +534,39 @@ pub async fn list(
     Ok(Json(records))
 }
 
-/// `GET /documents/{id}` — one record, including its transition history.
+/// A document as one caller sees it.
+#[derive(Debug, Serialize)]
+pub struct DocumentView {
+    #[serde(flatten)]
+    pub record: DocumentRecord,
+    /// What the caller may do with it in its current status.
+    pub permitted: Vec<DocumentAction>,
+    /// Whether the caller may set who has access.
+    pub manageable: bool,
+}
+
+/// `GET /documents/{id}` — one record, including its transition history and
+/// what the caller may do with it.
 pub async fn show(
     State(state): State<Arc<AppState>>,
-    Principal(actor): Principal,
+    caller: Caller,
     Path(id): Path<DocumentId>,
-) -> Result<Json<DocumentRecord>, ApiError> {
+) -> Result<Json<DocumentView>, ApiError> {
+    let administrator = caller.identity.administrator;
+    let actor = caller.identity.into_actor();
     let mut conn = state.pool.acquire().await?;
-    let record = load_authorized(&mut conn, id, DocumentAction::View, &actor).await?;
+    let record = load(&mut conn, id).await?;
+    let access = Access::at(&mut conn, &actor, record.folder.as_deref()).await?;
+    access.authorize(&record, DocumentAction::View)?;
     audit::record_read(&mut conn, &actor.user, "document.read", &record, json!({})).await?;
-    Ok(Json(record))
+    Ok(Json(DocumentView {
+        permitted: DocumentAction::ALL
+            .into_iter()
+            .filter(|action| access.allows(&record, *action))
+            .collect(),
+        manageable: administrator || access.document_level(&record) == Some(AccessLevel::Manage),
+        record,
+    }))
 }
 
 /// Machine-readable text extracted from a document's content (CAPTURE-07).

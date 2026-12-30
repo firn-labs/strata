@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
-use axum::http::header::{COOKIE, SET_COOKIE};
+use axum::http::header::{ACCEPT, COOKIE, SET_COOKIE};
 use axum::response::{IntoResponse, Redirect, Response};
 use jiff::SignedDuration;
 use openidconnect::core::{
@@ -138,9 +138,38 @@ fn config(state: &AppState) -> Result<&SsoConfig, ApiError> {
 }
 
 /// `GET /auth/sso` — send the browser to the identity provider.
-pub async fn start(State(state): State<Arc<AppState>>) -> Result<Response, ApiError> {
-    let config = config(&state)?;
-    let provider = discover(&state, config, &http_client()?).await?;
+pub async fn start(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let answer = begin(&state).await;
+    for_browser(&state, &headers, answer)
+}
+
+/// A person whose sign-in failed gets back to the sign-in page, which says
+/// so, rather than being left with a JSON error. The reason is in the log.
+fn for_browser(
+    state: &AppState,
+    headers: &HeaderMap,
+    answer: Result<Response, ApiError>,
+) -> Result<Response, ApiError> {
+    let wants_page = headers
+        .get(ACCEPT)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|accept| accept.contains("text/html"));
+    match answer {
+        Err(error) if wants_page => {
+            tracing::warn!(%error, "a single sign-on attempt failed");
+            let page = format!("{}/sign-in?sso=failed", state.public_url);
+            Ok(Redirect::to(&page).into_response())
+        }
+        answer => answer,
+    }
+}
+
+async fn begin(state: &AppState) -> Result<Response, ApiError> {
+    let config = config(state)?;
+    let provider = discover(state, config, &http_client()?).await?;
     let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
     let (url, csrf, nonce) = provider
         .authorize_url(
@@ -173,7 +202,16 @@ pub async fn finish(
     headers: HeaderMap,
     Query(callback): Query<Callback>,
 ) -> Result<Response, ApiError> {
-    let config = config(&state)?;
+    let answer = complete(&state, &headers, callback).await;
+    for_browser(&state, &headers, answer)
+}
+
+async fn complete(
+    state: &AppState,
+    headers: &HeaderMap,
+    callback: Callback,
+) -> Result<Response, ApiError> {
+    let config = config(state)?;
     let flow = headers
         .get(COOKIE)
         .and_then(|value| value.to_str().ok())
@@ -198,7 +236,7 @@ pub async fn finish(
         .ok_or(ApiError::Sso("the identity provider sent no code"))?;
 
     let http = http_client()?;
-    let provider = discover(&state, config, &http).await?;
+    let provider = discover(state, config, &http).await?;
     let rejected = "the identity provider's answer was not accepted";
     let response = provider
         .exchange_code(AuthorizationCode::new(code))
@@ -235,7 +273,7 @@ pub async fn finish(
 
     let mut tx = state.pool.begin().await?;
     let user = account_for(&mut tx, config, person).await?;
-    let (mut headers, _) = login::start_session(&state, &mut tx, &user, true).await?;
+    let (mut headers, _) = login::start_session(state, &mut tx, &user, true).await?;
     tx.commit().await?;
     let done = login::set_cookie(&state.cookie(FLOW_COOKIE, "", SignedDuration::ZERO));
     for value in done.get_all(SET_COOKIE) {

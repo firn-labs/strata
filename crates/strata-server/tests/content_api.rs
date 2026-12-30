@@ -170,7 +170,8 @@ async fn everything_survives_a_restart(pool: PgPool) {
     let before = server(&pool, dir.path()).await;
     let body = json!({ "title": "deed", "classification": "strictly_confidential" });
     let doc = create(&before, body).await;
-    let (_, stored) = upload(&before, &doc, "", b"signed").await;
+    upload(&before, &doc, "", b"signed").await;
+    let (_, stored) = get(&before, &doc).await;
     drop(before);
 
     let after = server(&pool, dir.path()).await;

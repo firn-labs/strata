@@ -1,42 +1,20 @@
-# sv
+# Strata frontend
 
-Everything you need to build a Svelte project, powered by [`sv`](https://github.com/sveltejs/cli).
+The web interface: SvelteKit, Svelte 5, Tailwind v4, TypeScript.
 
-## Creating a project
-
-If you're seeing this, you've probably already done this step. Congrats!
-
-```sh
-# create a new project
-npx sv create my-app
+```bash
+npm install
+npm run dev       # http://localhost:5173, needs a running server
+npm run lint && npm run check && npm run test:unit -- --run
 ```
 
-To recreate this project with the same configuration:
+Requests to `/api` are passed on to `http://localhost:8080`, or to wherever
+`STRATA_SERVER` points. In the compose stack, the proxy does this.
 
-```sh
-# recreate this project
-npx sv@0.16.2 create --template minimal --types ts --install npm frontend
-```
+- `src/lib/api.ts`: typed access to the server's API
+- `src/lib/i18n/`: all texts, in English and German
+- `src/lib/components/`: dialogs, folder tree, filing, preview
+- `src/routes/(app)/`: the pages behind the sign-in
 
-## Developing
-
-Once you've created a project and installed dependencies with `npm install` (or `pnpm install` or `yarn`), start a development server:
-
-```sh
-npm run dev
-
-# or start the server and open the app in a new browser tab
-npm run dev -- --open
-```
-
-## Building
-
-To create a production version of your app:
-
-```sh
-npm run build
-```
-
-You can preview the production build with `npm run preview`.
-
-> To deploy your app, you may need to install an [adapter](https://svelte.dev/docs/kit/adapters) for your target environment.
+Vite copies what pdf.js needs at run time to `static/pdfjs/`, which is not
+committed.

@@ -71,10 +71,10 @@ async fn setup_needs_the_code_and_works_once(pool: PgPool) {
         let request = Request::get("/auth/options");
         server.exchange(request, Value::Null).await.2
     };
-    assert_eq!(
-        options().await,
-        json!({ "setup_required": true, "sso": false })
-    );
+    let before = options().await;
+    assert_eq!(before["setup_required"], true);
+    assert_eq!(before["sso"], false);
+    assert!(before["max_upload_bytes"].as_u64().unwrap() > 0);
 
     let attempt = |code: &str, name: &str, password: &str| {
         let body = json!({ "code": code, "name": name, "password": password });

@@ -52,7 +52,12 @@ Departments automate document handling without code:
 
 ### 3. Frontend (`frontend/`) — "Benutzeroberfläche"
 
-SvelteKit + Svelte 5 + Tailwind v4. Three headline capabilities:
+SvelteKit + Svelte 5 + Tailwind v4. It runs in the browser and talks to the same
+API as everybody else, below the same address. Uploaded files are untrusted: the
+interface shows PDF (drawn by pdf.js), images, and text itself and offers
+everything else as a download; a content security policy keeps foreign code out.
+
+Three headline capabilities to come:
 
 - **Interface builder**: teams compose their own views (dashboards, capture forms,
   E-Akte layouts) from prebuilt blocks without coding — with an escape hatch to real
@@ -92,3 +97,5 @@ sidecars. A desktop companion app may come later; the server is the product.
 | 9 | The nearest access list decides alone; lists do not add up | One look answers who has access. Adding rights up the tree needs exceptions, and those need explaining |
 | 10 | Administrators do not automatically see documents | Running a system is not a reason to read everybody's files; giving oneself access leaves a trace |
 | 11 | The server owns accounts and sessions, the engine asks it | Signing out or being disabled works everywhere at once, without shared secrets or tokens that outlive it |
+| 12 | The browser calls the API directly, nothing is rendered on the frontend's server | One place that handles sign-in and permissions; the frontend never holds anybody's credentials |
+| 13 | PDFs are drawn by pdf.js instead of the browser's own viewer | Works the same everywhere, phones included, and does not run scripts inside the file |
