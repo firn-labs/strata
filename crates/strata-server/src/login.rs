@@ -34,6 +34,8 @@ pub struct SignInOptions {
     pub setup_required: bool,
     /// Signing in through `GET /auth/sso` is possible.
     pub sso: bool,
+    /// Larger files are refused, so clients need not even start sending.
+    pub max_upload_bytes: u64,
 }
 
 /// `GET /auth/options`
@@ -42,6 +44,7 @@ pub async fn options(State(state): State<Arc<AppState>>) -> Result<Json<SignInOp
     Ok(Json(SignInOptions {
         setup_required: !accounts::administrator_exists(&mut conn).await?,
         sso: state.sso.is_some(),
+        max_upload_bytes: state.max_upload_bytes,
     }))
 }
 

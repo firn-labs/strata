@@ -52,6 +52,9 @@ Implemented; see [access-api.md](access-api.md). Issues #18, #19 and the rest of
 
 ### 0.4 — First usable interface
 
+Implemented. The interface to retention deadlines, API tokens and the audit trail
+is still missing; the API has them.
+
 - Sign-in, folder tree, drag-and-drop filing (CAPTURE-01), document page with metadata and version history.
 - Preview for PDF, images and text; everything else downloads (ACCESS-01, in part).
 - Administration of users, groups and folder permissions.

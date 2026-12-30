@@ -273,6 +273,15 @@ async fn forged_or_foreign_answers_are_refused(pool: PgPool) {
         let (status, _, _) = server.exchange(request, Value::Null).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
+    // A person is taken back to the sign-in page instead.
+    let request = Request::get("/auth/sso/callback?code=abc&state=x")
+        .header("accept", "text/html,application/xhtml+xml");
+    let (status, headers, _) = server.exchange(request, Value::Null).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(
+        headers["location"],
+        "https://dms.example/sign-in?sso=failed"
+    );
     let created: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users WHERE name = 'mallory'")
         .fetch_one(&pool)
         .await

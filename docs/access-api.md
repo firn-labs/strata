@@ -6,7 +6,7 @@ Routes are given as the server sees them. In the compose stack they are below
 ## First setup
 
 While there is no administrator, the server writes a setup code to its log at
-every start:
+every start. The interface asks for it; without a browser:
 
 ```bash
 docker compose -f deploy/docker-compose.yml logs server | grep "Setup code"
@@ -30,7 +30,7 @@ docker compose -f deploy/docker-compose.yml exec server strata-server reset-pass
 
 | Route | Purpose |
 | --- | --- |
-| `GET /auth/options` | Whether setup is still required and whether single sign-on is offered. Needs no sign-in. |
+| `GET /auth/options` | Whether setup is still required, whether single sign-on is offered, and `max_upload_bytes`. Needs no sign-in. |
 | `POST /auth/login` | `{"name", "password"}`; answers with a session cookie. |
 | `POST /auth/logout` | End the session. |
 | `GET /auth/me` | Name, groups, and whether the caller is an administrator. |
@@ -128,7 +128,12 @@ Everything but viewing also requires `edit` in the folder. Refiling a document
 requires `edit` in the new folder too; from then on the new folder's rules
 apply, and a list of the document's own is dropped.
 
-What a caller may not view is reported as not found.
+What a caller may not view is reported as not found. For the rest,
+`GET /documents/{id}` lists under `permitted` what the caller may do with the
+document right now, and under `manageable` whether they may set its access list.
+
+`GET /documents?folder=/sales/offers` lists the documents filed directly in a
+folder, `GET /documents?unfiled=true` those outside any.
 
 ## Single sign-on
 
@@ -162,6 +167,9 @@ log names it after a refused attempt.
 
 **Groups** are taken over at each sign-in if a group of the same name exists in
 Strata. Others are ignored.
+
+**Failed sign-ins** lead a browser back to the sign-in page, which says that it did
+not work. The reason is in the server's log.
 
 **Leavers.** Whoever the provider no longer lets in loses access when the session
 ends, after 12 hours at most. API tokens created from such a session last up to

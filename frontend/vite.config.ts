@@ -1,9 +1,22 @@
+import { cpSync } from 'node:fs';
 import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vitest/config';
 import adapter from '@sveltejs/adapter-node';
 import { sveltekit } from '@sveltejs/kit/vite';
 
+// What pdf.js loads while showing a PDF: decoders for scans, character maps,
+// and stand-ins for fonts that a file does not bring along.
+for (const part of ['cmaps', 'iccs', 'standard_fonts', 'wasm']) {
+	cpSync(`node_modules/pdfjs-dist/${part}`, `static/pdfjs/${part}`, { recursive: true });
+}
+
+const server = process.env.STRATA_SERVER ?? 'http://localhost:8080';
+
 export default defineConfig({
+	server: {
+		// In the compose stack, the proxy does this.
+		proxy: { '/api': { target: server, rewrite: (path) => path.replace(/^\/api/, '') } }
+	},
 	plugins: [
 		tailwindcss(),
 		sveltekit({
@@ -12,7 +25,22 @@ export default defineConfig({
 				runes: ({ filename }) =>
 					filename.split(/[/\\]/).includes('node_modules') ? undefined : true
 			},
-			adapter: adapter()
+			adapter: adapter(),
+			// Documents are untrusted. Nothing but our own code may run.
+			csp: {
+				directives: {
+					'default-src': ['self'],
+					'script-src': ['self', 'wasm-unsafe-eval'],
+					'style-src': ['self', 'unsafe-inline'],
+					'img-src': ['self', 'blob:', 'data:'],
+					// pdf.js turns the fonts inside a PDF into these.
+					'font-src': ['self', 'data:', 'blob:'],
+					'object-src': ['none'],
+					'base-uri': ['none'],
+					'form-action': ['self'],
+					'frame-ancestors': ['none']
+				}
+			}
 		})
 	],
 	test: {

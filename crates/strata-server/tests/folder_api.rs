@@ -408,3 +408,61 @@ async fn upgrading_turns_paths_into_closed_folders(pool: PgPool) {
     assert_eq!(policy["in_use"]["move"], json!(["owner"]));
     assert_eq!(policy["draft"], json!({}));
 }
+
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn documents_are_listed_by_folder(pool: PgPool) {
+    let server = server(&pool).await;
+    let open = json!({ "edit": ["anyone"] });
+    folder(&server, "/sales", open.clone()).await;
+    folder(&server, "/sales/offers", open).await;
+    for (title, place) in [("Plan", "/sales"), ("Offer", "/sales/offers")] {
+        document(&server, "alice", json!({ "title": title, "folder": place })).await;
+    }
+    document(&server, "alice", json!({ "title": "Note" })).await;
+
+    let titles = async |user: &str, query: &str| {
+        let uri = format!("/documents?{query}");
+        let (status, documents) = server.send(user, "GET", &uri, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        let documents = documents.as_array().unwrap().clone();
+        documents
+            .iter()
+            .map(|d| d["title"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles("bob", "folder=/sales").await, ["Plan"]);
+    assert_eq!(titles("bob", "folder=/sales/offers").await, ["Offer"]);
+    assert_eq!(titles("alice", "unfiled=true").await, ["Note"]);
+    assert!(titles("bob", "unfiled=true").await.is_empty());
+}
+
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn a_document_says_what_its_reader_may_do(pool: PgPool) {
+    let server = server(&pool).await;
+    let access = json!({
+        "view": [{ "user": "carol" }],
+        "edit": [{ "user": "alice" }],
+        "manage": [{ "user": "bob" }],
+    });
+    folder(&server, "/sales", access).await;
+    let body = json!({ "title": "Offer", "folder": "/sales" });
+    let offer = document(&server, "alice", body).await;
+
+    let show = async |user: &str| {
+        let (_, doc) = server.send(user, "GET", &offer, Value::Null).await;
+        (doc["permitted"].clone(), doc["manageable"].clone())
+    };
+    let in_charge = json!([
+        "view",
+        "edit",
+        "move",
+        "change_status",
+        "classify",
+        "view_audit"
+    ]);
+    assert_eq!(show("carol").await, (json!(["view"]), json!(false)));
+    assert_eq!(show("alice").await, (in_charge.clone(), json!(false)));
+    assert_eq!(show("bob").await, (in_charge, json!(true)));
+    // Administrators may set access, but do not see the document by that.
+    assert_eq!(get(&server, "admin", &offer).await, StatusCode::NOT_FOUND);
+}

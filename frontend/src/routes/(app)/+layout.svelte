@@ -1,0 +1,153 @@
+<script lang="ts">
+	import { afterNavigate, beforeNavigate, goto, invalidate } from '$app/navigation';
+	import { resolve } from '$app/paths';
+	import { page } from '$app/state';
+	import { api, whenSignedOut } from '$lib/api';
+	import FolderTree from '$lib/components/FolderTree.svelte';
+	import Icon, { type IconName } from '$lib/components/Icon.svelte';
+	import Logo from '$lib/components/Logo.svelte';
+	import { carriesFiles, filing } from '$lib/filing.svelte';
+	import { buildTree, folderName, type FolderNode } from '$lib/folders';
+	import { i18n } from '$lib/i18n/index.svelte';
+	import { notice } from '$lib/notice.svelte';
+
+	let { data, children } = $props();
+	const t = $derived(i18n.t);
+	const tree = $derived(buildTree(data.folders, i18n.locale));
+
+	/** On small screens, the folders are behind a button. */
+	let navOpen = $state(false);
+
+	const current = $derived(
+		page.route.id?.startsWith('/(app)/folders') ? page.params.id : undefined
+	);
+
+	// The session ran out. Afterwards, continue where we are.
+	whenSignedOut(() => {
+		filing.sending = false;
+		const next = encodeURIComponent(page.url.pathname + page.url.search);
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- with a query
+		goto(`${resolve('/sign-in')}?next=${next}`);
+	});
+
+	beforeNavigate((navigation) => {
+		if (!filing.sending) return;
+		// The browser asks in its own words when leaving for good.
+		if (navigation.willUnload || !confirm(t.filing.leave)) navigation.cancel();
+	});
+	afterNavigate(() => (navOpen = false));
+
+	async function signOut() {
+		await api.signOut().catch(() => {});
+		await goto(resolve('/sign-in'));
+	}
+
+	async function refile(document: { id: string; title: string }, folder: FolderNode) {
+		try {
+			await api.updateDocument(document.id, { folder: folder.path });
+			notice.show(t.documents.moved(document.title, folder.name));
+			await invalidate('strata:documents');
+		} catch (error) {
+			notice.show(i18n.error(error, { 403: t.document.locked }), true);
+		}
+	}
+
+	async function fileInto(folder: FolderNode, files: File[], skipped: boolean) {
+		filing.start(folder.path, files, skipped);
+		await goto(resolve('/(app)/folders/[id]', { id: folder.id }));
+	}
+
+	/** A file dropped next to its target must not replace the page. */
+	function contain(event: DragEvent) {
+		if (!carriesFiles(event) || event.defaultPrevented) return;
+		event.preventDefault();
+		if (event.dataTransfer) event.dataTransfer.dropEffect = 'none';
+	}
+</script>
+
+<svelte:window ondragover={contain} ondrop={contain} />
+
+{#snippet entry(href: string, icon: IconName, label: string)}
+	{@const active = page.url.pathname === href}
+	<!-- eslint-disable svelte/no-navigation-without-resolve -- callers resolve it -->
+	<a
+		{href}
+		aria-current={active ? 'page' : undefined}
+		class="flex min-h-10 items-center gap-2.5 rounded-md px-2.5 {active
+			? 'bg-white font-semibold'
+			: 'hover:bg-white/60'}"
+	>
+		<span class={active ? 'text-glacier' : 'text-muted'}><Icon name={icon} /></span>
+		{label}
+	</a>
+	<!-- eslint-enable svelte/no-navigation-without-resolve -->
+{/snippet}
+
+<a href="#content" class="btn sr-only z-50 focus:not-sr-only focus:absolute focus:m-2">
+	{t.nav.skip}
+</a>
+
+<div class="flex min-h-screen flex-col md:flex-row">
+	<header class="flex items-center gap-2 bg-ice px-3 py-2 md:hidden">
+		<button
+			class="btn-icon"
+			aria-expanded={navOpen}
+			aria-controls="nav"
+			aria-label={navOpen ? t.nav.close : t.nav.open}
+			onclick={() => (navOpen = !navOpen)}
+			><Icon name={navOpen ? 'close' : 'menu'} size={22} /></button
+		>
+		<a href={resolve('/')}><Logo /></a>
+	</header>
+
+	<nav
+		id="nav"
+		aria-label={t.nav.folders}
+		class="flex-col bg-ice px-3 pt-5 pb-4 text-[0.9375rem] md:sticky md:top-0 md:flex md:h-screen md:w-64 md:shrink-0 {navOpen
+			? 'flex'
+			: 'hidden'}"
+	>
+		<a href={resolve('/')} class="mb-4 hidden px-2.5 md:block"><Logo /></a>
+		<div class="min-h-0 flex-1 overflow-y-auto pb-4">
+			<FolderTree nodes={tree} {current} onrefile={refile} onfile={fileInto} />
+			<div class="mt-3">{@render entry(resolve('/unfiled'), 'tray', t.nav.unfiled)}</div>
+		</div>
+		<div class="border-t border-[#b7cbd2] pt-3">
+			{#if data.me.administrator}
+				{@render entry(resolve('/users'), 'people', t.nav.users)}
+			{/if}
+			{@render entry(resolve('/account'), 'person', data.me.display_name)}
+			<button class="link min-h-10 px-2.5" onclick={signOut}>{t.signIn.signOut}</button>
+		</div>
+	</nav>
+
+	<main id="content" tabindex="-1" class="flex min-w-0 flex-1 flex-col outline-none">
+		{@render children()}
+	</main>
+</div>
+
+{#if filing.sending && page.data.folderPath !== filing.folder}
+	<p class="fixed right-4 bottom-20 rounded-md bg-ink px-4 py-3 text-white">
+		{t.filing.sending}: {filing.folder === null ? t.nav.unfiled : folderName(filing.folder)}
+	</p>
+{/if}
+
+<div
+	aria-live="polite"
+	class="pointer-events-none fixed right-4 bottom-4 left-4 z-30 flex justify-end"
+>
+	{#if notice.text}
+		<div
+			class="pointer-events-auto flex max-w-lg items-center gap-2 rounded-md py-1 pr-1 pl-4 text-white {notice.problem
+				? 'bg-alarm'
+				: 'bg-ink'}"
+		>
+			{notice.text}
+			<button
+				class="inline-flex size-11 shrink-0 items-center justify-center"
+				aria-label={t.close}
+				onclick={() => notice.clear()}><Icon name="close" /></button
+			>
+		</div>
+	{/if}
+</div>
