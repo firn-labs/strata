@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { upload } from '$lib/api';
-	import { contentTypeOf } from '$lib/files';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { upload } from '#lib/api.ts';
+	import { contentTypeOf } from '#lib/files.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 	import Dialog from './Dialog.svelte';
 
 	interface Props {

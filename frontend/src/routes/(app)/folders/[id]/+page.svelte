@@ -1,14 +1,14 @@
 <script lang="ts">
 	import { goto, invalidate } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { api } from '$lib/api';
-	import Dialog from '$lib/components/Dialog.svelte';
-	import DocumentBrowser from '$lib/components/DocumentBrowser.svelte';
-	import FolderDialog from '$lib/components/FolderDialog.svelte';
-	import Icon from '$lib/components/Icon.svelte';
-	import Menu from '$lib/components/Menu.svelte';
-	import { folderName, mayFile, parentPath } from '$lib/folders';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { api } from '#lib/api.ts';
+	import Dialog from '#lib/components/Dialog.svelte';
+	import DocumentBrowser from '#lib/components/DocumentBrowser.svelte';
+	import FolderDialog from '#lib/components/FolderDialog.svelte';
+	import Icon from '#lib/components/Icon.svelte';
+	import Menu from '#lib/components/Menu.svelte';
+	import { folderName, mayFile, parentPath } from '#lib/folders.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	let { data } = $props();
 	const t = $derived(i18n.t.folder);
@@ -23,7 +23,7 @@
 
 	async function remove() {
 		await api.deleteFolder(data.folder.id);
-		await goto(resolve('/'), { invalidate: ['strata:folders'] });
+		await goto(resolve('/(app)'), { invalidate: ['strata:folders'] });
 		await invalidate('strata:folders');
 	}
 </script>

@@ -2,14 +2,14 @@
 	import { afterNavigate, beforeNavigate, goto, invalidate } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { api, whenSignedOut } from '$lib/api';
-	import FolderTree from '$lib/components/FolderTree.svelte';
-	import Icon, { type IconName } from '$lib/components/Icon.svelte';
-	import Logo from '$lib/components/Logo.svelte';
-	import { carriesFiles, filing } from '$lib/filing.svelte';
-	import { buildTree, folderName, type FolderNode } from '$lib/folders';
-	import { i18n } from '$lib/i18n/index.svelte';
-	import { notice } from '$lib/notice.svelte';
+	import { api, whenSignedOut } from '#lib/api.ts';
+	import FolderTree from '#lib/components/FolderTree.svelte';
+	import Icon, { type IconName } from '#lib/components/Icon.svelte';
+	import Logo from '#lib/components/Logo.svelte';
+	import { carriesFiles, filing } from '#lib/filing.svelte.ts';
+	import { buildTree, folderName, type FolderNode } from '#lib/folders.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
+	import { notice } from '#lib/notice.svelte.ts';
 
 	let { data, children } = $props();
 	const t = $derived(i18n.t);
@@ -27,7 +27,7 @@
 		filing.sending = false;
 		const next = encodeURIComponent(page.url.pathname + page.url.search);
 		// eslint-disable-next-line svelte/no-navigation-without-resolve -- with a query
-		goto(`${resolve('/sign-in')}?next=${next}`);
+		goto(`${resolve('sign-in')}?next=${next}`);
 	});
 
 	beforeNavigate((navigation) => {
@@ -39,7 +39,7 @@
 
 	async function signOut() {
 		await api.signOut().catch(() => {});
-		await goto(resolve('/sign-in'));
+		await goto(resolve('sign-in'));
 	}
 
 	async function refile(document: { id: string; title: string }, folder: FolderNode) {
@@ -68,7 +68,7 @@
 <svelte:window ondragover={contain} ondrop={contain} />
 
 {#snippet entry(href: string, icon: IconName, label: string)}
-	{@const active = page.url.pathname === href}
+	{const active = $derived(page.url.pathname === href)}
 	<!-- eslint-disable svelte/no-navigation-without-resolve -- callers resolve it -->
 	<a
 		{href}
@@ -95,9 +95,11 @@
 			aria-controls="nav"
 			aria-label={navOpen ? t.nav.close : t.nav.open}
 			onclick={() => (navOpen = !navOpen)}
-			><Icon name={navOpen ? 'close' : 'menu'} size={22} /></button
 		>
-		<a href={resolve('/')}><Logo /></a>
+			<Icon name={navOpen ? 'close' : 'menu'} size={22} />
+		</button>
+
+		<a href={resolve('/(app)')}><Logo /></a>
 	</header>
 
 	<nav
@@ -107,16 +109,20 @@
 			? 'flex'
 			: 'hidden'}"
 	>
-		<a href={resolve('/')} class="mb-4 hidden px-2.5 md:block"><Logo /></a>
+		<a href={resolve('/(app)')} class="mb-4 hidden px-2.5 md:block"><Logo /></a>
 		<div class="min-h-0 flex-1 overflow-y-auto pb-4">
 			<FolderTree nodes={tree} {current} onrefile={refile} onfile={fileInto} />
-			<div class="mt-3">{@render entry(resolve('/unfiled'), 'tray', t.nav.unfiled)}</div>
+
+			<div class="mt-3">
+				{@render entry(resolve('unfiled'), 'tray', t.nav.unfiled)}
+			</div>
 		</div>
+
 		<div class="border-t border-[#b7cbd2] pt-3">
 			{#if data.me.administrator}
-				{@render entry(resolve('/users'), 'people', t.nav.users)}
+				{@render entry(resolve('users'), 'people', t.nav.users)}
 			{/if}
-			{@render entry(resolve('/account'), 'person', data.me.display_name)}
+			{@render entry(resolve('account'), 'person', data.me.display_name)}
 			<button class="link min-h-10 px-2.5" onclick={signOut}>{t.signIn.signOut}</button>
 		</div>
 	</nav>
@@ -146,8 +152,10 @@
 			<button
 				class="inline-flex size-11 shrink-0 items-center justify-center"
 				aria-label={t.close}
-				onclick={() => notice.clear()}><Icon name="close" /></button
+				onclick={() => notice.clear()}
 			>
+				<Icon name="close" />
+			</button>
 		</div>
 	{/if}
 </div>

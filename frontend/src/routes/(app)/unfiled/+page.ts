@@ -1,5 +1,5 @@
-import { api } from '$lib/api';
-import { required } from '$lib/load';
+import { api } from '#lib/api.ts';
+import { required } from '#lib/load.ts';
 
 export async function load({ fetch, depends }) {
 	depends('strata:documents');

@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { api, type Classification, type DocumentView, type Folder } from '$lib/api';
-	import { mayFile } from '$lib/folders';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { api, type Classification, type DocumentView, type Folder } from '#lib/api.ts';
+	import { mayFile } from '#lib/folders.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 	import Dialog from './Dialog.svelte';
 
 	interface Props {
@@ -105,9 +105,9 @@
 					placeholder={t.metadataValue}
 					bind:value={entry.value}
 				/>
-				<button type="button" class="btn" onclick={() => metadata.splice(i, 1)}
-					>{i18n.t.remove}</button
-				>
+				<button type="button" class="btn" onclick={() => metadata.splice(i, 1)}>
+					{i18n.t.remove}
+				</button>
 			</div>
 		{/each}
 		{#if twice}<p class="text-alarm">{t.metadataTwice}</p>{/if}

@@ -1,7 +1,7 @@
 <script lang="ts">
-	import type { Version } from '$lib/api';
-	import { i18n } from '$lib/i18n/index.svelte';
-	import { layerHeights } from '$lib/layers';
+	import type { Version } from '#lib/api.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
+	import { layerHeights } from '#lib/layers.ts';
 
 	interface Props {
 		/** Oldest first. */
@@ -40,7 +40,7 @@
 
 <ol reversed class="flex flex-col gap-[3px] overflow-hidden rounded-lg">
 	{#each layers as layer, depth (layer.version)}
-		{@const active = layer.version === shown}
+		{const active = $derived(layer.version === shown)}
 		<li class={active ? '' : 'mr-4'}>
 			<button
 				aria-pressed={active}

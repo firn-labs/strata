@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { goto, invalidate } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { api, type AccessList } from '$lib/api';
-	import AccessEditor from '$lib/components/AccessEditor.svelte';
-	import { folderName, parentPath } from '$lib/folders';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { api, type AccessList } from '#lib/api.ts';
+	import AccessEditor from '#lib/components/AccessEditor.svelte';
+	import { folderName, parentPath } from '#lib/folders.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	let { data } = $props();
 	const t = $derived(i18n.t);
@@ -23,7 +23,7 @@
 		await api.setFolderAccess(data.folder.id, access);
 		await invalidate('strata:folders');
 		if (data.folders.find(({ id }) => id === data.folder.id)?.level !== 'manage') {
-			await goto(resolve('/'));
+			await goto(resolve('/(app)'));
 		} else {
 			await invalidate('strata:access');
 		}
@@ -44,7 +44,7 @@
 			<p class="mb-2.5">{t.access.rule}</p>
 			<ol class="flex flex-wrap gap-1">
 				{#each way as step (step.id)}
-					{@const decides = step.id === deciding?.id && 'access' in step}
+					{const decides = $derived(step.id === deciding?.id && 'access' in step)}
 					<li
 						class="flex-1 basis-44 rounded-md px-4 py-3 {decides
 							? 'bg-glacier text-white'

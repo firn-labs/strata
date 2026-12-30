@@ -9,17 +9,19 @@
 	import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 	import type { Snippet } from 'svelte';
 	import { asset } from '$app/paths';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	let { data, message }: { data: Uint8Array<ArrayBuffer>; message: Snippet<[string]> } = $props();
 	const t = $derived(i18n.t.preview);
 
 	GlobalWorkerOptions.workerSrc = workerUrl;
+	/** pdf.js wants whole folders; `asset` only knows the files in them. */
+	const folder = (name: string) => `${asset(`pdfjs/${name}` as Parameters<typeof asset>[0])}/`;
 	const RESOURCES = {
-		cMapUrl: `${asset('/pdfjs/cmaps')}/`,
-		iccUrl: `${asset('/pdfjs/iccs')}/`,
-		standardFontDataUrl: `${asset('/pdfjs/standard_fonts')}/`,
-		wasmUrl: `${asset('/pdfjs/wasm')}/`
+		cMapUrl: folder('cmaps'),
+		iccUrl: folder('iccs'),
+		standardFontDataUrl: folder('standard_fonts'),
+		wasmUrl: folder('wasm')
 	};
 
 	let pdf = $state.raw<PDFDocumentProxy>();

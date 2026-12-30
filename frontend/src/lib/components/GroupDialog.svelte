@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { api, type Group, type User } from '$lib/api';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { api, type Group, type User } from '#lib/api.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 	import Dialog from './Dialog.svelte';
 
 	interface Props {

@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { api, contentUrl } from '$lib/api';
-	import { downloadName, formatSize, previewKind } from '$lib/files';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { api, contentUrl } from '#lib/api.ts';
+	import { downloadName, formatSize, previewKind } from '#lib/files.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	interface Props {
 		id: string;

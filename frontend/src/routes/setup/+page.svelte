@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { api } from '$lib/api';
-	import Gate from '$lib/components/Gate.svelte';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { api } from '#lib/api.ts';
+	import Gate from '#lib/components/Gate.svelte';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	const t = $derived(i18n.t.setup);
 
@@ -25,7 +25,7 @@
 				display_name: displayName.trim() || undefined,
 				password
 			});
-			await goto(resolve('/'), { invalidateAll: true });
+			await goto(resolve('/(app)'), { refreshAll: true });
 		} catch (error) {
 			failure = error;
 		} finally {

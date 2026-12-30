@@ -2,16 +2,16 @@
 	import type { Snippet } from 'svelte';
 	import { MediaQuery } from 'svelte/reactivity';
 	import { resolve } from '$app/paths';
-	import type { Document, Status } from '$lib/api';
+	import type { Document, Status } from '#lib/api.ts';
 	import {
 		carriesDocument,
 		carriesFiles,
 		dragDocument,
 		droppedFiles,
 		filing
-	} from '$lib/filing.svelte';
-	import { extensionOf, formatSize } from '$lib/files';
-	import { i18n } from '$lib/i18n/index.svelte';
+	} from '#lib/filing.svelte.ts';
+	import { extensionOf, formatSize } from '#lib/files.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 	import FilingPanel from './FilingPanel.svelte';
 	import Icon from './Icon.svelte';
 	import Preview from './Preview.svelte';
@@ -159,8 +159,10 @@
 					<button
 						class="btn btn-primary"
 						disabled={filing.sending}
-						onclick={() => filing.start(folder)}><Icon name="upload" />{t.filing.action}</button
+						onclick={() => filing.start(folder)}
 					>
+						<Icon name="upload" />{t.filing.action}
+					</button>
 				{/if}
 			</div>
 		</header>
@@ -188,16 +190,19 @@
 							class="check flex items-center justify-center rounded border border-edge {wanted
 								? 'border-glacier bg-glacier text-white'
 								: ''}"
-							>{#if wanted}<svg
+						>
+							{#if wanted}<svg
 									aria-hidden="true"
 									width="12"
 									height="12"
 									viewBox="0 0 12 12"
 									fill="none"
 									stroke="currentColor"
-									stroke-width="2"><path d="m2 6 3 3 5-6" /></svg
-								>{/if}</span
-						>
+									stroke-width="2"
+								>
+									<path d="m2 6 3 3 5-6" />
+								</svg>{/if}
+						</span>
 						{t.documents.preview}
 					</button>
 				{/if}
@@ -220,9 +225,9 @@
 								>
 									<button class="min-h-8 font-medium" onclick={() => sortBy(column)}>
 										{t.documents.column[column]}
-										{#if sorting.column === column}<span aria-hidden="true"
-												>{sorting.descending ? '↓' : '↑'}</span
-											>{/if}
+										{#if sorting.column === column}<span aria-hidden="true">
+												{sorting.descending ? '↓' : '↑'}
+											</span>{/if}
 									</button>
 								</th>
 							{/each}
@@ -230,7 +235,7 @@
 					</thead>
 					<tbody>
 						{#each shown as document (document.id)}
-							{@const active = previewing && document.id === selectedId}
+							{const active = $derived(previewing && document.id === selectedId)}
 							<tr
 								draggable="true"
 								ondragstart={(event) => dragDocument(event, document)}
@@ -269,8 +274,10 @@
 						onclick={() => {
 							text = '';
 							status = '';
-						}}>{t.documents.clearFilter}</button
+						}}
 					>
+						{t.documents.clearFilter}
+					</button>
 				</p>
 			{/if}
 		{:else if !filingHere && (mayFile || !intro)}
