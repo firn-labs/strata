@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { resolve } from '$app/paths';
-	import FolderDialog from '$lib/components/FolderDialog.svelte';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import FolderDialog from '#lib/components/FolderDialog.svelte';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	let { data } = $props();
 	const t = $derived(i18n.t);
@@ -16,7 +16,7 @@
 	{#if data.me.administrator}
 		<button class="btn btn-primary" onclick={() => (creating = true)}>{t.folder.create}</button>
 	{:else}
-		<a class="btn" href={resolve('/unfiled')}>{t.nav.unfiled}</a>
+		<a class="btn" href={resolve('unfiled')}>{t.nav.unfiled}</a>
 	{/if}
 </div>
 

@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 	import Logo from './Logo.svelte';
 
 	let {
@@ -37,8 +37,10 @@
 						lang={locale}
 						aria-pressed={i18n.locale === locale}
 						class={i18n.locale === locale ? 'font-semibold' : 'link'}
-						onclick={() => i18n.choose(locale)}>{name}</button
+						onclick={() => i18n.choose(locale)}
 					>
+						{name}
+					</button>
 				{/each}
 			</div>
 		</div>

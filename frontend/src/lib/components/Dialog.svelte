@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	interface Props {
 		title: string;

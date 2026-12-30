@@ -1,6 +1,6 @@
 <script lang="ts">
-	import type { Status } from '$lib/api';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import type { Status } from '#lib/api.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	let { status }: { status: Status } = $props();
 

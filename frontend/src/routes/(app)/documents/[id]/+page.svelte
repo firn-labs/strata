@@ -1,18 +1,18 @@
 <script lang="ts">
 	import { goto, invalidate } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { api, contentUrl, type Status } from '$lib/api';
-	import Dialog from '$lib/components/Dialog.svelte';
-	import DocumentDialog from '$lib/components/DocumentDialog.svelte';
-	import Icon from '$lib/components/Icon.svelte';
-	import Menu from '$lib/components/Menu.svelte';
-	import Preview from '$lib/components/Preview.svelte';
-	import StatusMark from '$lib/components/StatusMark.svelte';
-	import VersionDialog from '$lib/components/VersionDialog.svelte';
-	import VersionLayers from '$lib/components/VersionLayers.svelte';
-	import { downloadName } from '$lib/files';
-	import { folderName } from '$lib/folders';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { api, contentUrl, type Status } from '#lib/api.ts';
+	import Dialog from '#lib/components/Dialog.svelte';
+	import DocumentDialog from '#lib/components/DocumentDialog.svelte';
+	import Icon from '#lib/components/Icon.svelte';
+	import Menu from '#lib/components/Menu.svelte';
+	import Preview from '#lib/components/Preview.svelte';
+	import StatusMark from '#lib/components/StatusMark.svelte';
+	import VersionDialog from '#lib/components/VersionDialog.svelte';
+	import VersionLayers from '#lib/components/VersionLayers.svelte';
+	import { downloadName } from '#lib/files.ts';
+	import { folderName } from '#lib/folders.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	let { data } = $props();
 	const t = $derived(i18n.t.document);
@@ -21,6 +21,7 @@
 
 	/** An older version being looked at; `null` follows the current one. */
 	let older = $state<{ id: string; version: number } | null>(null);
+
 	const shown = $derived(
 		(older?.id === doc.id && data.versions.find((v) => v.version === older?.version)) ||
 			data.versions.at(-1)
@@ -47,7 +48,7 @@
 
 	const folder = $derived(data.folders.find(({ path }) => path === doc.folder));
 	const back = $derived(
-		folder ? resolve('/(app)/folders/[id]', { id: folder.id }) : resolve('/unfiled')
+		folder ? resolve('/(app)/folders/[id]', { id: folder.id }) : resolve('unfiled')
 	);
 	const place = $derived(doc.folder ? folderName(doc.folder) : i18n.t.nav.unfiled);
 
@@ -85,9 +86,9 @@
 	class="flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-line px-4 py-4 md:px-7"
 >
 	<div class="flex min-w-0 items-center gap-3">
-		<a class="btn-icon bg-ice" href={back} aria-label={t.back(place)}
-			><Icon name="back" size={20} /></a
-		>
+		<a class="btn-icon bg-ice" href={back} aria-label={t.back(place)}>
+			<Icon name="back" size={20} />
+		</a>
 		<div class="min-w-0">
 			<p class="text-sm text-muted">{doc.folder?.slice(1).replaceAll('/', ' / ') ?? place}</p>
 			<h1 class="text-2xl break-words">{doc.title}</h1>
@@ -98,8 +99,10 @@
 			<a
 				class="btn"
 				href={contentUrl(doc.id, shown.version)}
-				download={downloadName(doc.title, shown.content_type)}>{t.download}</a
+				download={downloadName(doc.title, shown.content_type)}
 			>
+				{t.download}
+			</a>
 		{/if}
 		{#if may('edit')}
 			<button class="btn btn-primary" onclick={() => (dialog = 'version')}>
@@ -179,8 +182,10 @@
 									onclick={() => {
 										comment = '';
 										dialog = { to };
-									}}>{label(to)}</button
+									}}
 								>
+									{label(to)}
+								</button>
 							{/each}
 						</div>
 					{/if}
@@ -231,7 +236,7 @@
 		<p>{t.removeText(doc.title)}</p>
 	</Dialog>
 {:else if typeof dialog === 'object'}
-	{@const { to } = dialog}
+	{const { to } = $derived(dialog)}
 	<Dialog title={label(to)} action={label(to)} submit={() => changeStatus(to)} onclose={close}>
 		<p>{t.consequence[to]}</p>
 		<label class="label">

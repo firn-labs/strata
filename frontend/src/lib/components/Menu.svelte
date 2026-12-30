@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	let { items }: { items: { label: string; run: () => void; danger?: boolean }[] } = $props();
 
@@ -29,17 +29,19 @@
 >
 	<button bind:this={button} class="btn" aria-expanded={open} onclick={() => (open = !open)}>
 		{i18n.t.more}
-		<span class="rotate-90"
-			><svg
+		<span class="rotate-90">
+			<svg
 				aria-hidden="true"
 				width="9"
 				height="9"
 				viewBox="0 0 9 9"
 				fill="none"
 				stroke="currentColor"
-				stroke-width="1.6"><path d="m3 1.5 3 3-3 3" /></svg
-			></span
-		>
+				stroke-width="1.6"
+			>
+				<path d="m3 1.5 3 3-3 3" />
+			</svg>
+		</span>
 	</button>
 	{#if open}
 		<ul
@@ -54,8 +56,10 @@
 						onclick={() => {
 							open = false;
 							run();
-						}}>{label}</button
+						}}
 					>
+						{label}
+					</button>
 				</li>
 			{/each}
 		</ul>

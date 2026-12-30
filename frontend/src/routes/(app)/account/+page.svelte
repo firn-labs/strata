@@ -1,7 +1,7 @@
 <script lang="ts">
-	import { api } from '$lib/api';
-	import { i18n, type Locale } from '$lib/i18n/index.svelte';
-	import { notice } from '$lib/notice.svelte';
+	import { api } from '#lib/api.ts';
+	import { i18n, type Locale } from '#lib/i18n/index.svelte.ts';
+	import { notice } from '#lib/notice.svelte.ts';
 
 	let { data } = $props();
 	const t = $derived(i18n.t.account);

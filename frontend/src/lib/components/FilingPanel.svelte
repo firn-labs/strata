@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { invalidate } from '$app/navigation';
-	import type { Document } from '$lib/api';
-	import { filing, type FilingItem } from '$lib/filing.svelte';
-	import { extensionOf, contentTypeOf, formatSize } from '$lib/files';
-	import { i18n } from '$lib/i18n/index.svelte';
-	import { notice } from '$lib/notice.svelte';
+	import type { Document } from '#lib/api.ts';
+	import { filing, type FilingItem } from '#lib/filing.svelte.ts';
+	import { extensionOf, contentTypeOf, formatSize } from '#lib/files.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
+	import { notice } from '#lib/notice.svelte.ts';
 
 	interface Props {
 		title: string;
@@ -66,7 +66,7 @@
 	{#if filing.items.length}
 		<ul>
 			{#each filing.items as item, i (item)}
-				{@const match = existing(item)}
+				{const match = $derived(existing(item))}
 				<li class="flex flex-wrap items-start gap-x-5 gap-y-3 border-b border-line py-3.5">
 					<label class="flex min-w-60 flex-1 flex-col gap-1 text-sm text-muted">
 						<span class="break-all">{item.file.name}</span>
@@ -127,8 +127,10 @@
 							type="button"
 							class="btn mt-6"
 							aria-label="{t.remove}: {item.file.name}"
-							onclick={() => filing.items.splice(i, 1)}>{t.remove}</button
+							onclick={() => filing.items.splice(i, 1)}
 						>
+							{t.remove}
+						</button>
 					{/if}
 				</li>
 			{/each}

@@ -1,6 +1,6 @@
 <script lang="ts">
-	import DocumentBrowser from '$lib/components/DocumentBrowser.svelte';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import DocumentBrowser from '#lib/components/DocumentBrowser.svelte';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	let { data } = $props();
 </script>

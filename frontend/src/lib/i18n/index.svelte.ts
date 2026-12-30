@@ -1,4 +1,4 @@
-import { ApiError } from '$lib/api';
+import { ApiError } from '#lib/api.ts';
 import { de } from './de';
 import { en, type Messages } from './en';
 

@@ -1,10 +1,10 @@
 <script lang="ts">
 	import { goto, invalidate } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { api, type Folder } from '$lib/api';
-	import { filing } from '$lib/filing.svelte';
-	import { folderName, isWithin, mayFile, parentPath } from '$lib/folders';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { api, type Folder } from '#lib/api.ts';
+	import { filing } from '#lib/filing.svelte.ts';
+	import { folderName, isWithin, mayFile, parentPath } from '#lib/folders.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 	import Dialog from './Dialog.svelte';
 
 	interface Props {

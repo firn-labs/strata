@@ -1,7 +1,7 @@
 import { redirect } from '@sveltejs/kit';
 import { resolve } from '$app/paths';
-import { buildTree, flatten } from '$lib/folders';
-import { i18n } from '$lib/i18n/index.svelte';
+import { buildTree, flatten } from '#lib/folders.ts';
+import { i18n } from '#lib/i18n/index.svelte.ts';
 
 export async function load({ parent }) {
 	const { folders } = await parent();

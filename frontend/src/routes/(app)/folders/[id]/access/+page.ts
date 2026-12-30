@@ -1,6 +1,6 @@
-import { api, ApiError, type FolderDetails } from '$lib/api';
-import { withAncestors } from '$lib/folders';
-import { required } from '$lib/load';
+import { api, ApiError, type FolderDetails } from '#lib/api.ts';
+import { withAncestors } from '#lib/folders.ts';
+import { required } from '#lib/load.ts';
 
 export async function load({ fetch, params, parent, depends }) {
 	depends('strata:access');

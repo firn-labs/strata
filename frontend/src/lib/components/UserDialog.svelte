@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { api, type Group, type User } from '$lib/api';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { api, type Group, type User } from '#lib/api.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 	import Dialog from './Dialog.svelte';
 
 	interface Props {
@@ -126,10 +126,10 @@
 			{#each memberships as { name, fromSso } (name)}
 				<label class="flex min-h-9 items-center gap-2.5">
 					<input type="checkbox" class="check" value={name} bind:group={chosen} />
-					<span
-						>{name}
-						{#if fromSso}<span class="hint">({t.fromSso})</span>{/if}</span
-					>
+					<span>
+						{name}
+						{#if fromSso}<span class="hint">({t.fromSso})</span>{/if}
+					</span>
 				</label>
 			{/each}
 		</fieldset>

@@ -1,4 +1,4 @@
-import type { Classification, Level, Status } from '$lib/api';
+import type { Classification, Level, Status } from '#lib/api.ts';
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 

@@ -1,8 +1,8 @@
 <script lang="ts">
-	import { grantKey, LEVELS, mayManage, toAccessList, toGrants, type Grant } from '$lib/access';
-	import type { AccessList, Directory, Identity, Level } from '$lib/api';
-	import { i18n } from '$lib/i18n/index.svelte';
-	import { notice } from '$lib/notice.svelte';
+	import { grantKey, LEVELS, mayManage, toAccessList, toGrants, type Grant } from '#lib/access.ts';
+	import type { AccessList, Directory, Identity, Level } from '#lib/api.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
+	import { notice } from '#lib/notice.svelte.ts';
 
 	interface Props {
 		/** The list set right here, if any. */
@@ -111,8 +111,10 @@
 									type="button"
 									class="btn"
 									aria-label={t.removeName(nameFor(grant))}
-									onclick={() => grants.splice(i, 1)}>{i18n.t.remove}</button
+									onclick={() => grants.splice(i, 1)}
 								>
+									{i18n.t.remove}
+								</button>
 							</td>
 						</tr>
 					{/each}
@@ -128,7 +130,7 @@
 				<select class="field" bind:value={choice}>
 					<option value=""></option>
 					{#each ['anyone', 'group', 'user'] as const as kind (kind)}
-						{@const names = candidates.filter((candidate) => candidate.kind === kind)}
+						{const names = $derived(candidates.filter((candidate) => candidate.kind === kind))}
 						{#if names.length}
 							<optgroup label={t.kind[kind]}>
 								{#each names as candidate (candidate.name)}

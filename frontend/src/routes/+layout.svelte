@@ -1,7 +1,7 @@
 <script lang="ts">
 	import './layout.css';
-	import favicon from '$lib/assets/favicon.svg';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import favicon from '#lib/assets/favicon.svg';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	let { children } = $props();
 

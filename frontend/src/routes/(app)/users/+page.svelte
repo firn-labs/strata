@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { invalidate } from '$app/navigation';
-	import type { Group, User } from '$lib/api';
-	import GroupDialog from '$lib/components/GroupDialog.svelte';
-	import UserDialog from '$lib/components/UserDialog.svelte';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import type { Group, User } from '#lib/api.ts';
+	import GroupDialog from '#lib/components/GroupDialog.svelte';
+	import UserDialog from '#lib/components/UserDialog.svelte';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	let { data } = $props();
 	const t = $derived(i18n.t.users);
@@ -29,9 +29,9 @@
 <div class="flex flex-col gap-5 px-4 py-6 md:px-9 md:py-7">
 	<header class="flex flex-wrap items-center justify-between gap-4">
 		<h1>{t.title}</h1>
-		<button class="btn btn-primary" onclick={() => (editing = { user: undefined })}
-			>{t.create}</button
-		>
+		<button class="btn btn-primary" onclick={() => (editing = { user: undefined })}>
+			{t.create}
+		</button>
 	</header>
 
 	<table class="table">
@@ -57,8 +57,10 @@
 							<button
 								class="btn"
 								aria-label={t.editTitle(user.display_name)}
-								onclick={() => (editing = { user })}>{i18n.t.edit}</button
+								onclick={() => (editing = { user })}
 							>
+								{i18n.t.edit}
+							</button>
 						{/if}
 					</td>
 				</tr>
@@ -74,15 +76,15 @@
 	{#if data.groups.length}
 		<ul class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
 			{#each data.groups as group (group.name)}
-				{@const members = new Set(group.members.map(({ user }) => user)).size}
+				{const members = $derived(new Set(group.members.map(({ user }) => user)).size)}
 				<li>
 					<button
 						class="w-full rounded-md bg-frost px-4 py-3.5 text-left hover:bg-ice"
 						onclick={() => (editing = { group })}
 					>
-						<span class="block font-semibold break-words underline underline-offset-2"
-							>{group.name}</span
-						>
+						<span class="block font-semibold break-words underline underline-offset-2">
+							{group.name}
+						</span>
 						<span class="text-muted">{t.members(members)}</span>
 					</button>
 				</li>

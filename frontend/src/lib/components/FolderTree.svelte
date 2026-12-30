@@ -1,9 +1,14 @@
 <script lang="ts">
 	import { SvelteSet } from 'svelte/reactivity';
 	import { resolve } from '$app/paths';
-	import { carriesDocument, carriesFiles, droppedDocument, droppedFiles } from '$lib/filing.svelte';
-	import { flatten, isWithin, mayFile, type FolderNode } from '$lib/folders';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import {
+		carriesDocument,
+		carriesFiles,
+		droppedDocument,
+		droppedFiles
+	} from '#lib/filing.svelte.ts';
+	import { flatten, isWithin, mayFile, type FolderNode } from '#lib/folders.ts';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 	import Icon from './Icon.svelte';
 
 	interface Props {
@@ -58,8 +63,8 @@
 {#snippet level(list: FolderNode[], depth: number)}
 	<ul>
 		{#each list as node (node.id)}
-			{@const active = node.id === current}
-			{@const open = opened.has(node.id)}
+			{const active = $derived(node.id === current)}
+			{const open = $derived(opened.has(node.id))}
 			<li>
 				<div
 					role="group"

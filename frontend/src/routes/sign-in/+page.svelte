@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
-	import { api } from '$lib/api';
-	import Gate from '$lib/components/Gate.svelte';
-	import { i18n } from '$lib/i18n/index.svelte';
-	import { localPath } from '$lib/navigation';
+	import { api } from '#lib/api.ts';
+	import Gate from '#lib/components/Gate.svelte';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
+	import { localPath } from '#lib/navigation.ts';
 
 	let { data } = $props();
 	const t = $derived(i18n.t.signIn);
@@ -28,8 +29,12 @@
 		failure = undefined;
 		try {
 			await api.signIn(name, password);
+			const next = localPath(page.url.searchParams.get('next'));
 			// eslint-disable-next-line svelte/no-navigation-without-resolve -- an address of ours
-			await goto(localPath(page.url.searchParams.get('next')), { invalidateAll: true });
+			await goto(next, { refreshAll: true }).catch(() =>
+				// No page has that address.
+				goto(resolve('/(app)'), { refreshAll: true })
+			);
 		} catch (error) {
 			failure = error;
 			password = '';

@@ -1,9 +1,9 @@
 <script lang="ts">
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { api, type AccessList } from '$lib/api';
-	import AccessEditor from '$lib/components/AccessEditor.svelte';
-	import { i18n } from '$lib/i18n/index.svelte';
+	import { api, type AccessList } from '#lib/api.ts';
+	import AccessEditor from '#lib/components/AccessEditor.svelte';
+	import { i18n } from '#lib/i18n/index.svelte.ts';
 
 	let { data } = $props();
 	const t = $derived(i18n.t);
@@ -16,7 +16,7 @@
 			() => true,
 			() => false
 		);
-		await goto(visible ? resolve('/(app)/documents/[id]', { id: doc.id }) : resolve('/'));
+		await goto(visible ? resolve('/(app)/documents/[id]', { id: doc.id }) : resolve('/(app)'));
 	}
 </script>
 
