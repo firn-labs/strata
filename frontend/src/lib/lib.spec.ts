@@ -1,14 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import type { AccessList, Folder } from './api';
+import type { AccessList, DocumentType, Folder } from './api';
 import { mayManage, toAccessList, toGrants } from './access';
 import { contentTypeOf, downloadName, formatSize, previewKind, titleFrom } from './files';
 import { buildTree, flatten, isWithin, parentPath, withAncestors } from './folders';
-import { pickLocale } from './i18n/index.svelte';
+import { i18n, pickLocale } from './i18n/index.svelte';
 import { layerHeights } from './layers';
 import { localPath } from './navigation';
+import { highlight, toCriteria } from './search';
+import { keyFrom, missingFields } from './types';
 
 describe('folders', () => {
-	const folder = (path: string): Folder => ({ id: path, path, level: 'view' });
+	const folder = (path: string): Folder => ({ id: path, path, level: 'view', doc_types: [] });
 
 	it('builds a tree sorted the way people count', () => {
 		const paths = ['/b', '/a', '/a/10', '/a/9', '/a b', '/a/9/x'];
@@ -112,4 +114,72 @@ it('leads back to pages of this site only', () => {
 	]) {
 		expect(localPath(next)).toBe('/');
 	}
+});
+
+describe('document types', () => {
+	it('name their fields so that filters can use them', () => {
+		expect(keyFrom(' Fällig am ', [])).toBe('faellig_am');
+		expect(keyFrom('Größe (m²)', ['groesse_m'])).toBe('groesse_m_2');
+		expect(keyFrom('Numéro', [])).toBe('numero');
+		expect(keyFrom('№', [])).toBe('field');
+	});
+
+	it('know what is missing', () => {
+		const field = { label: '', kind: 'text' as const };
+		const fields = [
+			{ ...field, key: 'a', required: true },
+			{ ...field, key: 'b', required: true },
+			{ ...field, key: 'c', required: false }
+		];
+		const missing = missingFields({ name: 'x', fields }, { a: '1', b: ' ' });
+		expect(missing.map(({ key }) => key)).toEqual(['b']);
+		expect(missingFields(undefined, {})).toEqual([]);
+	});
+});
+
+describe('search', () => {
+	const types: DocumentType[] = [
+		{
+			name: 'A "B" \\',
+			fields: [{ key: 'amount', label: 'Amount', kind: 'number', required: false }]
+		}
+	];
+
+	it('turns an address into criteria', () => {
+		const params = new URLSearchParams({
+			text: ' rent ',
+			type: 'A "B" \\',
+			'f.amount.from': '5',
+			'f.amount.to': '5 OR status:draft',
+			'f.other': 'ignored',
+			from: '2026-03-01',
+			to: '2026-03-31',
+			status: ''
+		});
+		const criteria = toCriteria(params, types);
+		expect(criteria.text).toBe('rent');
+		expect(criteria.filter).toBe('type:"A \\"B\\" \\\\" AND meta.amount:>=5');
+		expect(new Date(criteria.created_after!)).toEqual(new Date(2026, 2, 1));
+		expect(new Date(criteria.created_before!)).toEqual(new Date(2026, 3, 1, 0, 0, 0, -1));
+		expect(Object.values(toCriteria(new URLSearchParams('from=soon'), types))).toEqual(
+			Array(5).fill(undefined)
+		);
+	});
+
+	it('marks what was searched for', () => {
+		const parts = highlight('The Annual\nreport (a+b)', '"annual report" a+b');
+		expect(parts.filter(({ match }) => match).map(({ text }) => text)).toEqual([
+			'Annual\nreport',
+			'a+b'
+		]);
+		expect(highlight('x', '')).toEqual([{ text: 'x', match: false }]);
+	});
+});
+
+it('writes values the way people do', () => {
+	i18n.locale = 'de';
+	expect(i18n.value('number', '1234567.50')).toBe('1.234.567,50');
+	expect(i18n.value('number', 'many')).toBe('many');
+	expect(i18n.value('date', '2026-12-30')).toBe('30.12.2026');
+	expect(i18n.value('boolean', 'true')).toBe('Ja');
 });

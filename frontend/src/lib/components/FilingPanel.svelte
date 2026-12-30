@@ -1,10 +1,13 @@
 <script lang="ts">
 	import { invalidate } from '$app/navigation';
-	import type { Document } from '#lib/api.ts';
+	import { page } from '$app/state';
+	import type { Document, DocumentType, Folder } from '#lib/api.ts';
 	import { filing, type FilingItem } from '#lib/filing.svelte.ts';
 	import { extensionOf, contentTypeOf, formatSize } from '#lib/files.ts';
 	import { i18n } from '#lib/i18n/index.svelte.ts';
 	import { notice } from '#lib/notice.svelte.ts';
+	import { typesFor } from '#lib/types.ts';
+	import FieldInputs from './FieldInputs.svelte';
 
 	interface Props {
 		title: string;
@@ -15,6 +18,21 @@
 
 	let picker: HTMLInputElement;
 	let putInUse = $state(false);
+
+	const accepted = $derived(
+		(page.data.folders as Folder[]).find(({ path }) => path === filing.folder)?.doc_types ?? []
+	);
+	const types = $derived(typesFor(page.data.types as DocumentType[], accepted));
+	/** What the folder leaves no choice about needs no decision. */
+	const typeOf = (item: FilingItem) => item.type ?? (accepted.length === 1 ? accepted[0] : '');
+	const fieldsOf = (item: FilingItem) =>
+		types.find(({ name }) => name === typeOf(item))?.fields ?? [];
+
+	/** Files dropped together are mostly of the same type. */
+	function choose(item: FilingItem, type: string) {
+		item.type = type;
+		for (const other of filing.items) other.type ??= type;
+	}
 
 	const complete = $derived(filing.items.every((item) => item.title.trim()));
 	const retrying = $derived(filing.items.every(({ state }) => state === 'failed'));
@@ -32,6 +50,13 @@
 
 	async function submit(event: SubmitEvent) {
 		event.preventDefault();
+		for (const item of filing.items) {
+			const known = fieldsOf(item).map(({ key }) => key);
+			item.type = typeOf(item);
+			item.metadata = Object.fromEntries(
+				Object.entries(item.metadata).filter(([key]) => known.includes(key))
+			);
+		}
 		const done = await filing.submit(existing, putInUse);
 		if (done) notice.show(t.filing.done(done));
 		await invalidate('strata:documents');
@@ -67,6 +92,7 @@
 		<ul>
 			{#each filing.items as item, i (item)}
 				{const match = $derived(existing(item))}
+				{const isNew = $derived(!match || item.separate)}
 				<li class="flex flex-wrap items-start gap-x-5 gap-y-3 border-b border-line py-3.5">
 					<label class="flex min-w-60 flex-1 flex-col gap-1 text-sm text-muted">
 						<span class="break-all">{item.file.name}</span>
@@ -131,6 +157,32 @@
 						>
 							{t.remove}
 						</button>
+					{/if}
+					{#if isNew && types.length && item.state !== 'done'}
+						<div class="grid w-full gap-3 sm:grid-cols-2 xl:grid-cols-3">
+							<label class="label">
+								{t.document.type}
+								<select
+									class="field"
+									bind:value={() => typeOf(item), (type) => choose(item, type)}
+									required={accepted.length > 0}
+									disabled={filing.sending}
+								>
+									{#if accepted.length !== 1}
+										<option value="">
+											{accepted.length ? t.filing.chooseType : t.filing.noType}
+										</option>
+									{/if}
+									{#each types as { name } (name)}<option value={name}>{name}</option>{/each}
+								</select>
+							</label>
+							<FieldInputs
+								fields={fieldsOf(item)}
+								bind:values={item.metadata}
+								complete={filing.folder !== null || putInUse}
+								disabled={filing.sending}
+							/>
+						</div>
 					{/if}
 				</li>
 			{/each}

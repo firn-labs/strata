@@ -6,6 +6,7 @@
 
 mod access;
 mod classification;
+mod doctype;
 mod dossier;
 mod identity;
 mod policy;
@@ -18,6 +19,7 @@ pub use classification::{
     BackendLocation, BlobPlacement, ClassificationChange, Confidentiality, PlacementDecision,
     PlacementPolicy, PlacementRule,
 };
+pub use doctype::{DocumentType, Field, FieldKind, FieldProblem, is_decimal, parse_date};
 pub use dossier::{
     DossierAcl, DossierAction, DossierEntry, DossierEntryId, DossierId, EntryReference,
 };
@@ -27,7 +29,7 @@ pub use retention::{
     CertificateId, DeletionCertificate, DeletionTrigger, ExpiryAction, RetentionDeadline,
     RetentionNotification, RetentionPlan, RetentionRule, RetentionSource,
 };
-pub use search::{DocumentRef, FilterExpr, FilterParseError, RefParseError, UnknownField};
+pub use search::{Comparison, DocumentRef, FilterExpr, FilterParseError, RefParseError};
 pub use status::{DocumentStatus, StatusChange, StatusChangedEvent};
 
 use serde::{Deserialize, Serialize};

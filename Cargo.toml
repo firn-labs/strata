@@ -26,12 +26,14 @@ async-trait = "0.1"
 axum = "0.8"
 bytes = "1"
 chacha20poly1305 = { version = "0.10", features = ["stream"] }
+encoding_rs = "0.8"
 futures-util = "0.3"
 http-body-util = "0.1"
 infer = { version = "0.19", default-features = false, features = ["std"] }
 jiff = { version = "1", features = ["serde"] }
 jiff-sqlx = { version = "1", features = ["postgres"] }
 openidconnect = { version = "4", default-features = false, features = ["reqwest"] }
+quick-xml = { version = "0.43", features = ["escape-html"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -46,12 +48,13 @@ sqlx = { version = "0.9", default-features = false, features = [
     "uuid",
 ] }
 thiserror = "2"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "fs", "io-util", "process", "signal", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["io"] }
 tower = { version = "0.5", features = ["util"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # Password hashing is slow by design; unoptimized it would dominate the tests.
 [profile.dev.package.argon2]

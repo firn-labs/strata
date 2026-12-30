@@ -75,6 +75,8 @@ export const de: Messages = {
 		open: 'Ordner anzeigen',
 		close: 'Ordner ausblenden',
 		unfiled: 'Ohne Ordner',
+		types: 'Dokumenttypen',
+		search: 'Suche',
 		users: 'Benutzer und Gruppen',
 		account: 'Dein Konto',
 		expand: (name) => `Ordner in ${name} anzeigen`,
@@ -105,6 +107,15 @@ export const de: Messages = {
 		exists: 'Hier gibt es schon einen Ordner mit diesem Namen.',
 		access: 'Zugriff',
 		subfolders: 'Ordner hierin',
+		types: 'Dokumenttypen festlegen',
+		typesTitle: (name) => `Was gehört in ${name}?`,
+		typesQuestion: 'Dieser Ordner nimmt',
+		typesInherit: (name) => `dasselbe wie ${name}`,
+		typesAny: 'alle Dokumente',
+		typesOnly: 'nur diese Typen',
+		typesHint:
+			'Gilt auch für Ordner darin, die nichts Eigenes festlegen, und nur für neu Abgelegtes und Geändertes.',
+		takes: (types) => `Nimmt nur: ${types}`,
 		noAccess: 'Du siehst diesen Ordner nur, weil du Zugriff auf einen Ordner darin hast.'
 	},
 
@@ -144,6 +155,8 @@ export const de: Messages = {
 		filed: 'Abgelegt',
 		initialStatus: 'Status neuer Dokumente',
 		draftHint: 'Entwurf, nur für mich sichtbar',
+		noType: 'Ohne Typ',
+		chooseType: 'Bitte wählen',
 		submit: (n) => `${count(n, 'Datei', 'Dateien')} ablegen`,
 		retry: 'Noch einmal versuchen',
 		done: (n) => `${count(n, 'Datei', 'Dateien')} abgelegt.`,
@@ -189,7 +202,21 @@ export const de: Messages = {
 		titleField: 'Titel',
 		statusField: 'Status',
 		owner: 'Besitzer',
-		type: 'Art',
+		type: 'Typ',
+		typeHint: (types) => `Der Ordner nimmt nur: ${types}`,
+		missing: 'fehlt',
+		incomplete: (fields) =>
+			`Es fehlen noch Angaben: ${fields}. Ergänze sie zuerst unter „Angaben bearbeiten“.`,
+		refile: (title, folder) => `„${title}“ in ${folder} ablegen`,
+		refileText: 'Für diesen Ordner fehlt noch etwas:',
+		text: 'Suche im Inhalt',
+		textState: {
+			pending: 'Der Text wird gerade gelesen',
+			stored: 'Möglich',
+			empty: 'Nicht möglich: Die Datei enthält keinen Text, vielleicht ist sie ein Scan',
+			unsupported: 'Nicht möglich bei diesem Dateiformat',
+			failed: 'Nicht möglich: Die Datei ließ sich nicht lesen'
+		},
 		keywords: 'Schlagwörter',
 		keywordsHint: 'Mit Kommas getrennt',
 		classification: 'Vertraulichkeit',
@@ -257,6 +284,66 @@ export const de: Messages = {
 		saved: 'Zugriff gespeichert.',
 		removeName: (name) => `${name} entfernen`,
 		levelOf: (name) => `Recht von ${name}`
+	},
+
+	types: {
+		title: 'Dokumenttypen',
+		intro:
+			'Ein Typ legt fest, welche Angaben zu einem Dokument gehören. In den Ordnern bestimmst du, welche Typen dort liegen dürfen.',
+		none: 'Es gibt noch keine Dokumenttypen.',
+		create: 'Typ anlegen',
+		editTitle: (name) => `${name} bearbeiten`,
+		name: 'Name',
+		fields: 'Angaben',
+		fieldsHint: 'Verlange nur, was wirklich immer bekannt ist. Der Rest kann freiwillig sein.',
+		noFields: 'Keine Angaben',
+		newField: 'Neue Angabe',
+		addField: 'Angabe hinzufügen',
+		label: 'Bezeichnung',
+		kind: 'Art',
+		kinds: {
+			text: 'Text',
+			number: 'Zahl',
+			date: 'Datum',
+			boolean: 'Ja oder Nein',
+			choice: 'Auswahl'
+		},
+		options: 'Auswahlmöglichkeiten',
+		optionsHint: 'Eine pro Zeile',
+		required: 'Pflichtangabe',
+		up: 'Nach oben',
+		down: 'Nach unten',
+		yesNo: (value) => (value === 'true' ? 'Ja' : 'Nein'),
+		notRetroactive:
+			'Vorhandene Dokumente bleiben, wie sie sind, bis jemand ihre Angaben ändert oder sie verschiebt.',
+		exists: 'Einen Typ mit diesem Namen gibt es schon.',
+		remove: 'Typ löschen',
+		removeText: (name) => `Den Dokumenttyp „${name}“ löschen?`,
+		inUse: 'Dieser Typ wird noch verwendet: von Dokumenten, von Ordnern oder im Aufbewahrungsplan.'
+	},
+
+	search: {
+		title: 'Suche',
+		text: 'Wörter im Dokument',
+		hint: 'Findet Wörter im Titel, in den Angaben und im Inhalt, auch als Teil eines längeren Worts. In Anführungszeichen genau so, wie du sie schreibst.',
+		submit: 'Suchen',
+		type: 'Typ',
+		status: 'Status',
+		folder: 'Ordner',
+		all: 'Alle',
+		filed: 'Abgelegt',
+		filter: 'Eingrenzen',
+		range: { from: 'von', to: 'bis' },
+		clear: 'Suche leeren',
+		found: (n) => count(n, 'Dokument gefunden', 'Dokumente gefunden'),
+		none: 'Nichts gefunden.',
+		noneHint:
+			'Versuche es mit weniger oder kürzeren Wörtern. Gescannte Seiten ohne Text findet die Suche nur über Titel und Angaben.',
+		years: 'Nach Jahr eingrenzen',
+		pages: 'Weitere Treffer',
+		page: (n, of) => `Seite ${n} von ${of}`,
+		previous: 'Vorige',
+		next: 'Nächste'
 	},
 
 	users: {

@@ -1,4 +1,4 @@
-import { ApiError } from '#lib/api.ts';
+import { ApiError, type FieldKind } from '#lib/api.ts';
 import { de } from './de';
 import { en, type Messages } from './en';
 
@@ -39,6 +39,22 @@ class I18n {
 
 	date(time: string): string {
 		return new Intl.DateTimeFormat(this.locale, { dateStyle: 'medium' }).format(new Date(time));
+	}
+
+	/** A field's value as people here write it. */
+	value(kind: FieldKind | undefined, value: string): string {
+		if (kind === 'boolean') return this.t.types.yesNo(value);
+		// Midnight here, or the day could turn into the one before.
+		if (kind === 'date' && /^\d{4}-\d\d-\d\d$/.test(value)) return this.date(`${value}T00:00`);
+		if (kind === 'number' && /^-?\d+(\.\d+)?$/.test(value)) {
+			// As text, because numbers would round long ones.
+			const minimumFractionDigits = Math.min(value.split('.')[1]?.length ?? 0, 20);
+			return new Intl.NumberFormat(this.locale, {
+				minimumFractionDigits,
+				maximumFractionDigits: 20
+			}).format(value as Intl.StringNumericLiteral);
+		}
+		return value;
 	}
 
 	/** What to tell the user; `known` explains statuses that mean something specific here. */

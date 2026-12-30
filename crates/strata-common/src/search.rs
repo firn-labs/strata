@@ -84,8 +84,7 @@ impl<'de> Deserialize<'de> for DocumentRef {
 ///
 /// Built either programmatically (it is plain serializable data, like
 /// workflow definitions) or parsed from a search string with
-/// [`FilterExpr::parse`]. Evaluation is delegated to a field-lookup closure
-/// so this crate stays free of any concrete document representation.
+/// [`FilterExpr::parse`]. The server turns it into a database query.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FilterExpr {
@@ -98,7 +97,50 @@ pub enum FilterExpr {
     /// A single `field:value` comparison. Matches when any of the field's
     /// values equals `value` case-insensitively.
     Term { field: String, value: String },
+    /// `field:>value` and the like, for numbers and dates.
+    Compare {
+        field: String,
+        by: Comparison,
+        value: String,
+    },
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Comparison {
+    Less,
+    AtMost,
+    AtLeast,
+    Greater,
+}
+
+impl Comparison {
+    /// The operator `value` starts with, and what follows it.
+    fn split(value: &str) -> Option<(Self, &str)> {
+        [
+            ("<=", Self::AtMost),
+            (">=", Self::AtLeast),
+            ("<", Self::Less),
+            (">", Self::Greater),
+        ]
+        .into_iter()
+        .find_map(|(sign, by)| Some((by, value.strip_prefix(sign)?)))
+    }
+
+    /// The operator as written, also in SQL.
+    pub fn sign(self) -> &'static str {
+        match self {
+            Self::Less => "<",
+            Self::AtMost => "<=",
+            Self::AtLeast => ">=",
+            Self::Greater => ">",
+        }
+    }
+}
+
+/// How deep parentheses and `NOT` may be nested. More than anybody writes,
+/// and little enough for the parser's stack.
+const MAX_DEPTH: usize = 50;
 
 /// Error produced by [`FilterExpr::parse`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -112,13 +154,6 @@ impl std::fmt::Display for FilterParseError {
 
 impl std::error::Error for FilterParseError {}
 
-/// A field referenced in a filter that the evaluator does not know.
-///
-/// Surfaced as an error instead of "no match" so typos in search strings
-/// fail loudly rather than silently returning nothing.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UnknownField(pub String);
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Token {
     LParen,
@@ -126,7 +161,7 @@ enum Token {
     And,
     Or,
     Not,
-    Term { field: String, value: String },
+    Term(FilterExpr),
 }
 
 impl FilterExpr {
@@ -135,7 +170,9 @@ impl FilterExpr {
     /// Grammar, loosest binding first: `OR`, then `AND` (also implied
     /// between adjacent terms), then `NOT`, then parentheses. Terms are
     /// `field:value`; values with spaces are quoted (`title:"annual
-    /// report"`). Keywords are case-insensitive.
+    /// report"`). Values that start with `<`, `<=`, `>`, or `>=` compare
+    /// numbers and dates (`meta.amount:>=100`); in quotes, these are ordinary
+    /// characters. Keywords are case-insensitive.
     ///
     /// ```
     /// use strata_common::FilterExpr;
@@ -147,7 +184,7 @@ impl FilterExpr {
     /// ```
     pub fn parse(input: &str) -> Result<Self, FilterParseError> {
         let mut tokens = tokenize(input)?;
-        let expr = parse_or(&mut tokens)?;
+        let expr = parse_or(&mut tokens, 0)?;
         if let Some(token) = tokens.front() {
             return Err(FilterParseError(format!(
                 "unexpected {} after end of expression",
@@ -155,39 +192,6 @@ impl FilterExpr {
             )));
         }
         Ok(expr)
-    }
-
-    /// Evaluate against a document via `lookup`, which maps a field name to
-    /// that document's values for it (multi-valued fields like keywords
-    /// return several) or `None` when the field does not exist at all.
-    pub fn matches<F>(&self, lookup: &F) -> Result<bool, UnknownField>
-    where
-        F: Fn(&str) -> Option<Vec<String>>,
-    {
-        match self {
-            FilterExpr::And(parts) => {
-                for part in parts {
-                    if !part.matches(lookup)? {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
-            }
-            FilterExpr::Or(parts) => {
-                for part in parts {
-                    if part.matches(lookup)? {
-                        return Ok(true);
-                    }
-                }
-                Ok(false)
-            }
-            FilterExpr::Not(inner) => Ok(!inner.matches(lookup)?),
-            FilterExpr::Term { field, value } => {
-                let values = lookup(field).ok_or_else(|| UnknownField(field.clone()))?;
-                let value = value.to_lowercase();
-                Ok(values.iter().any(|v| v.to_lowercase() == value))
-            }
-        }
     }
 }
 
@@ -198,7 +202,8 @@ fn describe(token: &Token) -> String {
         Token::And => "'AND'".into(),
         Token::Or => "'OR'".into(),
         Token::Not => "'NOT'".into(),
-        Token::Term { field, value } => format!("term '{field}:{value}'"),
+        Token::Term(FilterExpr::Term { field, value }) => format!("term '{field}:{value}'"),
+        Token::Term(_) => "a comparison".into(),
     }
 }
 
@@ -234,12 +239,15 @@ fn tokenize(input: &str) -> Result<VecDeque<Token>, FilterParseError> {
                 if field.is_empty() {
                     return Err(FilterParseError("term is missing its field name".into()));
                 }
-                let value = if chars.peek() == Some(&'"') {
+                let quoted = chars.peek() == Some(&'"');
+                let value = if quoted {
                     chars.next();
                     let mut value = String::new();
                     loop {
                         match chars.next() {
                             Some('"') => break,
+                            // `\"` and `\\` stand for the character itself.
+                            Some('\\') => value.extend(chars.next()),
                             Some(c) => value.push(c),
                             None => {
                                 return Err(FilterParseError(format!(
@@ -260,13 +268,19 @@ fn tokenize(input: &str) -> Result<VecDeque<Token>, FilterParseError> {
                     }
                     value
                 };
+                let field = field.to_string();
+                let (by, value) = match Comparison::split(&value).filter(|_| !quoted) {
+                    Some((by, value)) => (Some(by), value.to_owned()),
+                    None => (None, value),
+                };
                 if value.is_empty() {
                     return Err(FilterParseError(format!("term '{field}:' has no value")));
                 }
-                tokens.push_back(Token::Term {
-                    field: field.to_string(),
-                    value,
-                });
+                let term = match by {
+                    Some(by) => FilterExpr::Compare { field, by, value },
+                    None => FilterExpr::Term { field, value },
+                };
+                tokens.push_back(Token::Term(term));
             } else {
                 match word.to_ascii_uppercase().as_str() {
                     "AND" => tokens.push_back(Token::And),
@@ -286,11 +300,11 @@ fn tokenize(input: &str) -> Result<VecDeque<Token>, FilterParseError> {
     Ok(tokens)
 }
 
-fn parse_or(tokens: &mut VecDeque<Token>) -> Result<FilterExpr, FilterParseError> {
-    let mut parts = vec![parse_and(tokens)?];
+fn parse_or(tokens: &mut VecDeque<Token>, depth: usize) -> Result<FilterExpr, FilterParseError> {
+    let mut parts = vec![parse_and(tokens, depth)?];
     while tokens.front() == Some(&Token::Or) {
         tokens.pop_front();
-        parts.push(parse_and(tokens)?);
+        parts.push(parse_and(tokens, depth)?);
     }
     Ok(if parts.len() == 1 {
         parts.pop().expect("one part")
@@ -299,17 +313,17 @@ fn parse_or(tokens: &mut VecDeque<Token>) -> Result<FilterExpr, FilterParseError
     })
 }
 
-fn parse_and(tokens: &mut VecDeque<Token>) -> Result<FilterExpr, FilterParseError> {
-    let mut parts = vec![parse_unary(tokens)?];
+fn parse_and(tokens: &mut VecDeque<Token>, depth: usize) -> Result<FilterExpr, FilterParseError> {
+    let mut parts = vec![parse_unary(tokens, depth)?];
     loop {
         match tokens.front() {
             Some(Token::And) => {
                 tokens.pop_front();
-                parts.push(parse_unary(tokens)?);
+                parts.push(parse_unary(tokens, depth)?);
             }
             // Adjacent terms imply AND: `type:invoice team:finance`.
-            Some(Token::Not) | Some(Token::LParen) | Some(Token::Term { .. }) => {
-                parts.push(parse_unary(tokens)?);
+            Some(Token::Not) | Some(Token::LParen) | Some(Token::Term(_)) => {
+                parts.push(parse_unary(tokens, depth)?);
             }
             _ => break,
         }
@@ -321,11 +335,14 @@ fn parse_and(tokens: &mut VecDeque<Token>) -> Result<FilterExpr, FilterParseErro
     })
 }
 
-fn parse_unary(tokens: &mut VecDeque<Token>) -> Result<FilterExpr, FilterParseError> {
+fn parse_unary(tokens: &mut VecDeque<Token>, depth: usize) -> Result<FilterExpr, FilterParseError> {
+    if depth > MAX_DEPTH {
+        return Err(FilterParseError("too deeply nested".into()));
+    }
     match tokens.pop_front() {
-        Some(Token::Not) => Ok(FilterExpr::Not(Box::new(parse_unary(tokens)?))),
+        Some(Token::Not) => Ok(FilterExpr::Not(Box::new(parse_unary(tokens, depth + 1)?))),
         Some(Token::LParen) => {
-            let expr = parse_or(tokens)?;
+            let expr = parse_or(tokens, depth + 1)?;
             match tokens.pop_front() {
                 Some(Token::RParen) => Ok(expr),
                 Some(token) => Err(FilterParseError(format!(
@@ -335,7 +352,7 @@ fn parse_unary(tokens: &mut VecDeque<Token>) -> Result<FilterExpr, FilterParseEr
                 None => Err(FilterParseError("missing closing ')'".into())),
             }
         }
-        Some(Token::Term { field, value }) => Ok(FilterExpr::Term { field, value }),
+        Some(Token::Term(term)) => Ok(term),
         Some(token) => Err(FilterParseError(format!(
             "expected a term, 'NOT', or '(' but found {}",
             describe(&token)
@@ -448,30 +465,36 @@ mod tests {
     }
 
     #[test]
-    fn matches_evaluates_boolean_logic_case_insensitively() {
-        let expr =
-            FilterExpr::parse("type:Invoice AND (team:finance OR keyword:urgent) NOT status:draft")
-                .unwrap();
-        let lookup = |field: &str| -> Option<Vec<String>> {
-            match field {
-                "type" => Some(vec!["invoice".into()]),
-                "team" => Some(vec!["legal".into()]),
-                "keyword" => Some(vec!["Urgent".into(), "q3".into()]),
-                "status" => Some(vec!["in_use".into()]),
-                _ => None,
+    fn comparisons_are_told_from_plain_values() {
+        assert_eq!(
+            FilterExpr::parse("meta.amount:>=100").unwrap(),
+            FilterExpr::Compare {
+                field: "meta.amount".into(),
+                by: Comparison::AtLeast,
+                value: "100".into()
             }
-        };
-        assert!(expr.matches(&lookup).unwrap());
-
-        let expr = FilterExpr::parse("team:finance").unwrap();
-        assert!(!expr.matches(&lookup).unwrap());
+        );
+        assert_eq!(
+            FilterExpr::parse(r#"title:">100""#).unwrap(),
+            term("title", ">100")
+        );
+        assert!(FilterExpr::parse("created:<").is_err());
     }
 
     #[test]
-    fn matches_reports_unknown_fields() {
-        let expr = FilterExpr::parse("nope:x").unwrap();
-        let lookup = |_: &str| -> Option<Vec<String>> { None };
-        assert_eq!(expr.matches(&lookup), Err(UnknownField("nope".into())));
+    fn quoted_values_may_contain_quotes() {
+        assert_eq!(
+            FilterExpr::parse(r#"title:"2\" pipe \\ fitting""#).unwrap(),
+            term("title", r#"2" pipe \ fitting"#)
+        );
+    }
+
+    #[test]
+    fn nesting_has_an_end() {
+        let nested = |depth: usize| format!("{}a:b{}", "(".repeat(depth), ")".repeat(depth));
+        assert!(FilterExpr::parse(&nested(20)).is_ok());
+        assert!(FilterExpr::parse(&nested(100_000)).is_err());
+        assert!(FilterExpr::parse(&("NOT ".repeat(100_000) + "a:b")).is_err());
     }
 
     #[test]

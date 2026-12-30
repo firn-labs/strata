@@ -16,9 +16,9 @@ export async function load({ fetch, depends, url }) {
 		})
 	);
 
-	const [folders, directory] = await required(
-		Promise.all([api.folders(fetch), api.directory(fetch)])
+	const [folders, directory, types] = await required(
+		Promise.all([api.folders(fetch), api.directory(fetch), api.types(fetch)])
 	);
 	const names = new Map(directory.users.map((user) => [user.name, user.display_name]));
-	return { me, folders, directory, nameOf: (user: string) => names.get(user) ?? user };
+	return { me, folders, directory, types, nameOf: (user: string) => names.get(user) ?? user };
 }

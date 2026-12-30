@@ -31,13 +31,16 @@ pub const SHARED: &str = "/shared";
 pub struct Server {
     router: Router,
     pool: PgPool,
+    pub state: Arc<AppState>,
 }
 
 /// Run `state` as a fresh installation: no accounts, no folders.
 pub fn serve_fresh(pool: &PgPool, state: AppState) -> Server {
+    let state = Arc::new(state);
     Server {
-        router: app(Arc::new(state)),
+        router: app(state.clone()),
         pool: pool.clone(),
+        state,
     }
 }
 
@@ -48,6 +51,13 @@ pub async fn serve(pool: &PgPool, state: AppState) -> Server {
     }
     for group in ["accounting", "aurora", "records"] {
         create_group(pool, group).await;
+    }
+    for name in ["contract", "invoice", "log", "note"] {
+        sqlx::query("INSERT INTO document_types VALUES ($1, '[]', now()) ON CONFLICT DO NOTHING")
+            .bind(name)
+            .execute(pool)
+            .await
+            .unwrap();
     }
     open_folder(pool, SHARED).await;
     serve_fresh(pool, state)

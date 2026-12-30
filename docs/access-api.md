@@ -88,6 +88,7 @@ trail records.
 | `GET /folders/{id}` | The folder with its access list. Requires `manage`. |
 | `PATCH /folders/{id}` | `{"path": "…"}` renames or moves it with everything in it. |
 | `DELETE /folders/{id}` | Delete it, if it is empty. |
+| `PUT /folders/{id}/doc-types` | Which types of documents it takes, see [types-api.md](types-api.md). Requires `manage`. |
 | `PUT /folders/{id}/access` | Set its access list; `null` returns to the rules of the folder above. |
 | `PUT /documents/{id}/access` | The same for a single document. |
 

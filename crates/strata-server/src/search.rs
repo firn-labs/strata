@@ -4,8 +4,9 @@
 //! the same `/search` surface (SEARCH-05) so finding a document never
 //! depends on knowing which corner of the system to ask:
 //!
-//! - full text over extracted document text, titles, and keywords
-//!   (SEARCH-01, fed by CAPTURE-07 via `PUT /documents/{id}/text`),
+//! - full text over document text, titles, types, keywords, and metadata
+//!   (SEARCH-01), from an index the database keeps up to date
+//!   (`document_search`),
 //! - boolean `field:value` filter strings (SEARCH-02, grammar in
 //!   `strata_common::FilterExpr`),
 //! - folder-tree and time-based navigation (SEARCH-03) via `/search/folders`
@@ -24,18 +25,36 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
+use jiff_sqlx::ToSqlx;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sqlx::postgres::PgRow;
+use sqlx::types::Json as Jsonb;
+use sqlx::{PgConnection, Postgres, QueryBuilder, Row};
 use strata_common::{
-    Actor, Confidentiality, DocumentAction, DocumentId, DocumentRef, DocumentStatus, FilterExpr,
+    AccessList, Actor, Comparison, Confidentiality, DocumentAction, DocumentId, DocumentRef,
+    DocumentStatus, FilterExpr, is_decimal, parse_date,
 };
+use strata_db::parse_enum;
 use uuid::Uuid;
 
-use crate::access::Access;
+use crate::access::{Access, Governed};
 use crate::documents::{self, DocumentRecord, normalize_folder, select_documents};
 use crate::error::ApiError;
+use crate::extraction::TEXT_OUTCOME;
 use crate::identity::Principal;
 use crate::{AppState, audit};
+
+const DEFAULT_LIMIT: usize = 50;
+const MAX_LIMIT: usize = 200;
+
+/// More than anybody types, and few enough to stay fast.
+const MAX_WORDS: usize = 20;
+
+/// How many matches are put in order by how well they match. Counting words
+/// in more would take longer than people like to wait, and says little: what
+/// is everywhere distinguishes nothing. The rest follows newest first.
+const MAX_RANKED: usize = 1000;
 
 /// One search result. Carries the document's stable reference (SEARCH-04)
 /// and enough descriptive fields to render a result list without a second
@@ -51,16 +70,19 @@ pub struct SearchHit {
     pub status: DocumentStatus,
     pub classification: Confidentiality,
     pub keywords: Vec<String>,
+    pub metadata: BTreeMap<String, String>,
+    /// Media type of the content, if there is any.
+    pub content_type: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-    /// Extract of the document text around the first full-text match; only
-    /// set for text queries that matched the extracted text.
+    /// Extract of the document's text around a match; only set for text
+    /// queries that matched the text.
     pub snippet: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct SearchResponse {
-    /// Matches before `limit` was applied.
+    /// All matches, not only those returned.
     pub total: usize,
     pub hits: Vec<SearchHit>,
 }
@@ -69,8 +91,9 @@ pub struct SearchResponse {
 /// (SEARCH-05): full text, boolean filter, folder subtree, and time range.
 #[derive(Debug, Deserialize)]
 pub struct SearchQuery {
-    /// Full-text words (SEARCH-01); every word must occur in the document's
-    /// extracted text, title, or keywords, case-insensitively.
+    /// Words (SEARCH-01), each of which must occur in the document's text,
+    /// title, type, keywords, or metadata: as entered, also inside longer
+    /// words, or in another form. `"in quotes"` only as entered.
     pub text: Option<String>,
     /// Boolean filter string (SEARCH-02), e.g.
     /// `type:invoice AND (team:finance OR keyword:urgent)`.
@@ -81,17 +104,84 @@ pub struct SearchQuery {
     pub created_after: Option<Timestamp>,
     /// Only documents registered at or before this instant (SEARCH-03).
     pub created_before: Option<Timestamp>,
-    /// Cap the number of returned hits; `total` still reports all matches.
+    /// How many hits to return, 50 unless given and at most 200; `total`
+    /// reports all matches.
     pub limit: Option<usize>,
+    /// How many hits to skip, for the pages after the first.
+    pub offset: Option<usize>,
 }
 
-/// The compiled form of a query, shared by `/search` and `/search/timeline`.
+/// The compiled form of a query, shared by every mode.
+#[derive(Default)]
 struct Criteria {
-    words: Vec<String>,
+    text: Vec<Word>,
     filter: Option<FilterExpr>,
     folder: Option<String>,
     created_after: Option<Timestamp>,
     created_before: Option<Timestamp>,
+}
+
+/// One thing the text has to contain.
+#[derive(Debug, PartialEq)]
+struct Word {
+    text: String,
+    /// Quoted: exactly these characters, no other forms of the word.
+    exact: bool,
+    /// Says little about a document ("the", "zu"), see [`mark_fillers`].
+    filler: bool,
+}
+
+impl Word {
+    /// The index knows groups of three characters. Looking for less means
+    /// reading everything.
+    fn is_short(&self) -> bool {
+        self.text.chars().count() < 3
+    }
+
+    /// Whether the index finds this word quickly, also inside of others.
+    fn is_weighty(&self) -> bool {
+        self.exact || !(self.filler || self.is_short())
+    }
+
+    /// As a pattern for `LIKE`.
+    fn pattern(&self) -> String {
+        let mut pattern = String::from("%");
+        for c in self.text.chars() {
+            if matches!(c, '%' | '_' | '\\') {
+                pattern.push('\\');
+            }
+            pattern.push(c);
+        }
+        pattern.push('%');
+        pattern
+    }
+
+    /// As a `tsquery` for words that begin like this one.
+    fn prefix(&self) -> String {
+        let quoted = self.text.replace('\\', r"\\").replace('\'', "''");
+        format!("'{quoted}':*")
+    }
+}
+
+/// Split into words; `"several words"` in quotes stay together.
+fn words(text: &str) -> Vec<Word> {
+    text.split('"')
+        .enumerate()
+        .flat_map(|(i, part)| {
+            let exact = i % 2 == 1;
+            let words: Vec<String> = if exact {
+                let phrase = part.split_whitespace().collect::<Vec<_>>().join(" ");
+                [phrase].into_iter().filter(|p| !p.is_empty()).collect()
+            } else {
+                part.split_whitespace().map(str::to_owned).collect()
+            };
+            words.into_iter().map(move |text| Word {
+                text,
+                exact,
+                filler: false,
+            })
+        })
+        .collect()
 }
 
 impl Criteria {
@@ -102,148 +192,360 @@ impl Criteria {
         created_after: Option<Timestamp>,
         created_before: Option<Timestamp>,
     ) -> Result<Self, ApiError> {
-        let words = text
-            .map(|t| t.split_whitespace().map(str::to_lowercase).collect())
-            .unwrap_or_default();
-        let filter = filter
-            .map(FilterExpr::parse)
-            .transpose()
-            .map_err(|e| ApiError::InvalidFilter(e.0))?;
-        let folder = folder.map(normalize_folder).transpose()?;
+        let text = text.map(words).unwrap_or_default();
+        if text.len() > MAX_WORDS {
+            return Err(ApiError::Invalid(format!(
+                "a search takes at most {MAX_WORDS} words"
+            )));
+        }
         Ok(Self {
-            words,
-            filter,
-            folder,
+            text,
+            filter: filter
+                .map(FilterExpr::parse)
+                .transpose()
+                .map_err(|e| ApiError::InvalidFilter(e.0))?,
+            folder: folder.map(normalize_folder).transpose()?,
             created_after,
             created_before,
         })
     }
 
-    /// Whether `record` matches; `text` is its extracted full text, if any.
-    fn matches(&self, record: &DocumentRecord, text: Option<&str>) -> Result<bool, ApiError> {
-        if let Some(folder) = &self.folder {
-            let filed_below = record
-                .folder
-                .as_ref()
-                .is_some_and(|f| f == folder || f.starts_with(&format!("{folder}/")));
-            if !filed_below {
-                return Ok(false);
+    /// `SELECT` for [`Found`]. Who may see what is not part of it.
+    fn query(&self) -> Result<QueryBuilder<Postgres>, ApiError> {
+        let mut query = QueryBuilder::new(
+            "SELECT d.id, d.owner, d.folder, d.access, d.status, d.created_at, 0::float8",
+        );
+        for word in &self.text {
+            query.push(" + CASE WHEN search_form(d.title) LIKE search_form(");
+            query.push_bind(word.pattern());
+            query.push(") THEN 1 ELSE 0 END");
+        }
+        query.push(" AS score FROM documents d");
+        if !self.text.is_empty() {
+            query.push(" JOIN document_search s ON s.document = d.id");
+        }
+        query.push(" WHERE TRUE");
+
+        let has_weighty = self.text.iter().any(Word::is_weighty);
+        for word in &self.text {
+            if word.is_weighty() {
+                query.push(" AND (s.content LIKE search_form(");
+                query.push_bind(word.pattern()).push(")");
+                if !word.exact {
+                    query.push(" OR s.words @@ ");
+                    push_forms(&mut query, word);
+                }
+                query.push(")");
+            } else if !has_weighty {
+                // Better than nothing: words that begin like this.
+                query.push(" AND s.words @@ search_form(");
+                query.push_bind(word.prefix()).push(")::tsquery");
+            } else if !word.filler {
+                query.push(" AND s.words @@ ");
+                push_forms(&mut query, word);
             }
         }
-        if let Some(after) = self.created_after
-            && record.created_at < after
-        {
-            return Ok(false);
+        if let Some(folder) = &self.folder {
+            query.push(" AND (d.folder = ").push_bind(folder.clone());
+            query
+                .push(" OR starts_with(d.folder, ")
+                .push_bind(format!("{folder}/"))
+                .push("))");
         }
-        if let Some(before) = self.created_before
-            && record.created_at > before
-        {
-            return Ok(false);
+        if let Some(after) = self.created_after {
+            query
+                .push(" AND d.created_at >= ")
+                .push_bind(after.to_sqlx());
+        }
+        if let Some(before) = self.created_before {
+            query
+                .push(" AND d.created_at <= ")
+                .push_bind(before.to_sqlx());
         }
         if let Some(filter) = &self.filter {
-            let matched = filter
-                .matches(&|field| field_values(record, field))
-                .map_err(|unknown| {
-                    ApiError::InvalidFilter(format!(
-                        "unknown field '{}'; expected one of title, type, team, owner, \
-                         status, classification, keyword, folder, or meta.<key>",
-                        unknown.0
-                    ))
-                })?;
-            if !matched {
-                return Ok(false);
-            }
+            query.push(" AND ");
+            push_filter(&mut query, filter)?;
         }
-        if !self.words.is_empty() {
-            let title = record.title.to_lowercase();
-            let text = text.map(str::to_lowercase);
-            let keywords: Vec<String> = record.keywords.iter().map(|k| k.to_lowercase()).collect();
-            let all_found = self.words.iter().all(|word| {
-                title.contains(word)
-                    || text.as_deref().is_some_and(|t| t.contains(word))
-                    || keywords.iter().any(|k| k.contains(word))
-            });
-            if !all_found {
-                return Ok(false);
-            }
-        }
-        Ok(true)
+        query.push(" ORDER BY score DESC, d.created_at DESC, d.id");
+        Ok(query)
     }
 }
 
-/// The document's values for a filterable field, or `None` for a field the
-/// filter language does not know. `meta.<key>` reads the metadata map; a
-/// missing key is an empty value set, not an unknown field.
-fn field_values(record: &DocumentRecord, field: &str) -> Option<Vec<String>> {
-    match field {
-        "title" => Some(vec![record.title.clone()]),
-        "type" | "doc_type" => Some(record.doc_type.clone().into_iter().collect()),
-        "team" => Some(record.team.clone().into_iter().collect()),
-        "owner" => Some(vec![record.owner.clone()]),
-        "status" => Some(vec![record.status.to_string()]),
-        "classification" => Some(vec![record.classification.to_string()]),
-        "keyword" | "keywords" => Some(record.keywords.clone()),
-        "folder" => Some(record.folder.clone().into_iter().collect()),
-        _ => field
-            .strip_prefix("meta.")
-            .map(|key| record.metadata.get(key).cloned().into_iter().collect()),
+/// Find out which words are too common to look for next to others, in
+/// either language. Quoted words always count.
+async fn mark_fillers(conn: &mut PgConnection, words: &mut [Word]) -> Result<(), ApiError> {
+    if words.is_empty() {
+        return Ok(());
+    }
+    let texts: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+    let fillers: Vec<bool> = sqlx::query_scalar(
+        "SELECT numnode(plainto_tsquery('german', search_form(word))) = 0
+             OR numnode(plainto_tsquery('english', search_form(word))) = 0
+         FROM unnest($1::text[]) WITH ORDINALITY AS w (word, nr) ORDER BY nr",
+    )
+    .bind(texts)
+    .fetch_all(conn)
+    .await?;
+    for (word, filler) in words.iter_mut().zip(fillers) {
+        word.filler = filler && word.text.chars().all(char::is_alphanumeric);
+    }
+    Ok(())
+}
+
+/// Put `found` in order of how well it matches: words in the title count
+/// most, then those in type, keywords, and metadata, then those in the text.
+async fn rank(
+    conn: &mut PgConnection,
+    found: &mut [Found],
+    words: &[Word],
+) -> Result<(), ApiError> {
+    if words.is_empty() {
+        return Ok(());
+    }
+    let count = found.len().min(MAX_RANKED);
+    let head = &mut found[..count];
+    let ids: Vec<Uuid> = head.iter().map(|found| found.id.0).collect();
+    // Weights of D, C, B, A: text, unused, labels, title.
+    let mut query = QueryBuilder::new("SELECT document, ts_rank('{0.1, 0.2, 0.5, 1.0}', words, ");
+    for (i, word) in words.iter().enumerate() {
+        query.push(if i > 0 { " || " } else { "" });
+        push_forms(&mut query, word);
+    }
+    query.push(", 1) FROM document_search WHERE document = ANY(");
+    query.push_bind(&ids).push(")");
+    let ranks: Vec<(Uuid, f32)> = query.build_query_as().fetch_all(conn).await?;
+    let ranks: HashMap<Uuid, f32> = ranks.into_iter().collect();
+    for found in head.iter_mut() {
+        found.score += ranks.get(&found.id.0).copied().map_or(0.0, f64::from);
+    }
+    // Stable: equally good matches stay newest first.
+    head.sort_by(|a, b| b.score.total_cmp(&a.score));
+    Ok(())
+}
+
+/// `word` in any of its forms, as a `tsquery`.
+fn push_forms(query: &mut QueryBuilder<Postgres>, word: &Word) {
+    query
+        .push("(plainto_tsquery('german', search_form(")
+        .push_bind(word.text.clone())
+        .push(")) || plainto_tsquery('english', search_form(")
+        .push_bind(word.text.clone())
+        .push(")))");
+}
+
+/// A filter as an SQL condition that is never NULL, so that `NOT` includes
+/// documents without the field.
+fn push_filter(query: &mut QueryBuilder<Postgres>, filter: &FilterExpr) -> Result<(), ApiError> {
+    match filter {
+        FilterExpr::And(parts) => push_joined(query, parts, "TRUE", " AND "),
+        FilterExpr::Or(parts) => push_joined(query, parts, "FALSE", " OR "),
+        FilterExpr::Not(inner) => {
+            query.push("NOT ");
+            push_filter(query, inner)
+        }
+        FilterExpr::Term { field, value } => push_term(query, field, value),
+        FilterExpr::Compare { field, by, value } => push_comparison(query, field, *by, value),
     }
 }
 
-/// A document that satisfied a query, with the text around the first word.
-struct Match {
-    record: DocumentRecord,
-    snippet: Option<String>,
+fn push_joined(
+    query: &mut QueryBuilder<Postgres>,
+    parts: &[FilterExpr],
+    empty: &str,
+    operator: &str,
+) -> Result<(), ApiError> {
+    query.push("(").push(empty);
+    for part in parts {
+        query.push(operator);
+        push_filter(query, part)?;
+    }
+    query.push(")");
+    Ok(())
 }
 
-/// All documents the caller may view, matched against `criteria`, newest
-/// first. The single query core behind every search mode.
-async fn run_query(
-    state: &AppState,
-    actor: &Actor,
-    criteria: &Criteria,
-) -> Result<Vec<Match>, ApiError> {
-    let mut conn = state.pool.acquire().await?;
-    let access = Access::everywhere(&mut conn, actor).await?;
-    let records = sqlx::query(select_documents!())
-        .try_map(documents::from_row)
-        .fetch_all(&mut *conn)
-        .await?;
-    // Every document is looked at, and for text queries every text as well;
-    // an index takes over with SEARCH-01's performance work (ACCESS-12).
-    let texts: HashMap<Uuid, String> = if criteria.words.is_empty() {
-        HashMap::new()
-    } else {
-        sqlx::query_as("SELECT document, text FROM document_texts")
-            .fetch_all(&mut *conn)
-            .await?
-            .into_iter()
-            .collect()
+fn push_term(query: &mut QueryBuilder<Postgres>, field: &str, value: &str) -> Result<(), ApiError> {
+    let column = match field {
+        "title" => "d.title",
+        "type" | "doc_type" => "d.doc_type",
+        "team" => "d.team",
+        "owner" => "d.owner",
+        "status" => "d.status",
+        "classification" => "d.classification",
+        "folder" => "d.folder",
+        "text" => TEXT_OUTCOME,
+        "keyword" | "keywords" => {
+            query
+                .push("EXISTS (SELECT 1 FROM unnest(d.keywords) k WHERE lower(k) = lower(")
+                .push_bind(value.to_owned())
+                .push("))");
+            return Ok(());
+        }
+        "created" | "updated" => return push_day(query, field, "=", value),
+        _ => {
+            let key = metadata_key(field)?;
+            query
+                .push("COALESCE(lower(d.metadata ->> ")
+                .push_bind(key.to_owned())
+                .push(") = lower(")
+                .push_bind(value.to_owned())
+                .push("), FALSE)");
+            return Ok(());
+        }
     };
+    query
+        .push("COALESCE(lower(")
+        .push(column)
+        .push(") = lower(")
+        .push_bind(value.to_owned())
+        .push("), FALSE)");
+    Ok(())
+}
 
-    let mut matches = Vec::new();
-    for record in records {
-        if !access.allows(&record, DocumentAction::View) {
-            continue;
-        }
-        let text = texts.get(&record.id.0).map(String::as_str);
-        if criteria.matches(&record, text)? {
-            matches.push(Match {
-                snippet: text.and_then(|text| snippet(text, criteria.words.first()?)),
-                record,
-            });
-        }
+fn push_comparison(
+    query: &mut QueryBuilder<Postgres>,
+    field: &str,
+    by: Comparison,
+    value: &str,
+) -> Result<(), ApiError> {
+    if matches!(field, "created" | "updated") {
+        return push_day(query, field, by.sign(), value);
     }
-    matches.sort_by(|a, b| {
-        b.record
-            .created_at
-            .cmp(&a.record.created_at)
-            .then_with(|| a.record.id.0.cmp(&b.record.id.0))
+    let key = metadata_key(field)?;
+    // Only numbers compare with numbers and dates with dates. `CASE` keeps
+    // the database from converting anything else.
+    let (shape, cast) = if is_decimal(value) {
+        (r"^-?[0-9]+(\.[0-9]+)?$", "::numeric")
+    } else if parse_date(value).is_some() {
+        // Canonical dates sort like text; this also survives a 31 February.
+        (r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$", " COLLATE \"C\"")
+    } else {
+        return Err(ApiError::InvalidFilter(format!(
+            "'{value}' can not be compared; use a number like 12.5 or a date like 2026-12-30"
+        )));
+    };
+    query
+        .push("COALESCE(CASE WHEN d.metadata ->> ")
+        .push_bind(key.to_owned())
+        .push(format!(" ~ '{shape}' THEN (d.metadata ->> "))
+        .push_bind(key.to_owned())
+        .push(format!("){cast} {} ", by.sign()))
+        .push_bind(value.to_owned())
+        .push(if cast == "::numeric" {
+            "::text::numeric"
+        } else {
+            ""
+        })
+        .push(" END, FALSE)");
+    Ok(())
+}
+
+/// Compare the day a document was registered or last changed, in UTC.
+fn push_day(
+    query: &mut QueryBuilder<Postgres>,
+    field: &str,
+    sign: &str,
+    value: &str,
+) -> Result<(), ApiError> {
+    let day = parse_date(value).ok_or_else(|| {
+        ApiError::InvalidFilter(format!("'{value}' is not a date like 2026-12-30"))
+    })?;
+    query
+        .push(format!("((d.{field}_at AT TIME ZONE 'UTC')::date {sign} "))
+        .push_bind(day.to_string())
+        .push("::text::date)");
+    Ok(())
+}
+
+fn metadata_key(field: &str) -> Result<&str, ApiError> {
+    field.strip_prefix("meta.").ok_or_else(|| {
+        ApiError::InvalidFilter(format!(
+            "unknown field '{field}'; expected one of title, type, team, owner, status, \
+             classification, keyword, folder, text, created, updated, or meta.<key>"
+        ))
+    })
+}
+
+/// What decides about access and order, without the rest of the document.
+struct Found {
+    id: DocumentId,
+    owner: String,
+    folder: Option<String>,
+    access: Option<AccessList>,
+    status: DocumentStatus,
+    created_at: Timestamp,
+    /// How many of the words are in the title; [`rank`] adds to it.
+    score: f64,
+}
+
+fn found(row: PgRow) -> Result<Found, sqlx::Error> {
+    Ok(Found {
+        id: DocumentId(row.try_get("id")?),
+        owner: row.try_get("owner")?,
+        folder: row.try_get("folder")?,
+        access: row
+            .try_get::<Option<Jsonb<_>>, _>("access")?
+            .map(|Jsonb(list)| list),
+        status: parse_enum(row.try_get("status")?)?,
+        created_at: row
+            .try_get::<jiff_sqlx::Timestamp, _>("created_at")?
+            .to_jiff(),
+        score: row.try_get("score")?,
+    })
+}
+
+/// Everything that matches `criteria` and that the caller may view, those
+/// with the words in the title first, else newest first. The single query core behind every mode.
+async fn run_query(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    criteria: &mut Criteria,
+) -> Result<Vec<Found>, ApiError> {
+    mark_fillers(&mut *conn, &mut criteria.text).await?;
+    let access = Access::everywhere(&mut *conn, actor).await?;
+    let mut matches = criteria
+        .query()?
+        .build()
+        .try_map(found)
+        .fetch_all(conn)
+        .await?;
+    matches.retain(|found| {
+        let governed = Governed {
+            owner: &found.owner,
+            folder: found.folder.as_deref(),
+            access: found.access.as_ref(),
+            status: found.status,
+        };
+        access.allows(governed, DocumentAction::View)
     });
     Ok(matches)
 }
 
-fn to_hit(Match { record, snippet }: Match) -> SearchHit {
+/// The full entries for `found`, in the same order.
+async fn to_hits(
+    conn: &mut PgConnection,
+    found: &[Found],
+    words: &[Word],
+) -> Result<Vec<SearchHit>, ApiError> {
+    let ids: Vec<Uuid> = found.iter().map(|found| found.id.0).collect();
+    let mut records: HashMap<DocumentId, DocumentRecord> =
+        sqlx::query(select_documents!("WHERE d.id = ANY($1)"))
+            .bind(&ids)
+            .try_map(documents::from_row)
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .map(|record| (record.id, record))
+            .collect();
+    let mut snippets = snippets(conn, &ids, words).await?;
+    Ok(found
+        .iter()
+        // One may have been deleted just now.
+        .filter_map(|found| records.remove(&found.id))
+        .map(|record| to_hit(snippets.remove(&record.id.0), record))
+        .collect())
+}
+
+fn to_hit(snippet: Option<String>, record: DocumentRecord) -> SearchHit {
     SearchHit {
         reference: DocumentRef::new(record.id),
         id: record.id,
@@ -254,38 +556,88 @@ fn to_hit(Match { record, snippet }: Match) -> SearchHit {
         status: record.status,
         classification: record.classification,
         keywords: record.keywords,
+        metadata: record.metadata,
+        content_type: record.content.map(|content| content.content_type),
         created_at: record.created_at,
         updated_at: record.updated_at,
         snippet,
     }
 }
 
-/// Extract of `text` around the first case-insensitive occurrence of `word`.
-fn snippet(text: &str, word: &str) -> Option<String> {
-    const CONTEXT: usize = 60;
-    let start = text.to_lowercase().find(word)?;
-    let from = floor_char_boundary(text, start.saturating_sub(CONTEXT));
-    let to = floor_char_boundary(text, (start + word.len() + CONTEXT).min(text.len()));
-    let mut out = String::new();
-    if from > 0 {
-        out.push('…');
+/// Where the texts of these documents mention one of `words`.
+///
+/// The database finds the place and returns only that part. It looks for the
+/// characters as entered; where the text only has another form of the word,
+/// it uses the slower `ts_headline`.
+async fn snippets(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+    words: &[Word],
+) -> Result<HashMap<Uuid, String>, ApiError> {
+    if words.is_empty() {
+        return Ok(HashMap::new());
     }
-    out.push_str(text[from..to].trim());
-    if to < text.len() {
-        out.push('…');
-    }
-    Some(out)
+    let wanted: Vec<&str> = words.iter().map(|word| word.text.as_str()).collect();
+    let rows: Vec<(Uuid, i32, String, bool)> = sqlx::query_as(
+        "SELECT t.document, at.place, substr(t.text, greatest(at.place - 80, 1), 240),
+                length(t.text) > greatest(at.place - 80, 1) + 239
+         FROM document_texts t, LATERAL (
+             SELECT strpos(lower(t.text), lower(normalize(word, NFC))) AS place
+             FROM unnest($2::text[]) WITH ORDINALITY AS w (word, nr)
+             WHERE strpos(lower(t.text), lower(normalize(word, NFC))) > 0
+             ORDER BY nr LIMIT 1
+         ) at
+         WHERE t.document = ANY($1)",
+    )
+    .bind(ids)
+    .bind(&wanted)
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut snippets: HashMap<Uuid, String> = rows
+        .into_iter()
+        .map(|(id, place, part, more)| (id, excerpt(&part, place > 81, more)))
+        .collect();
+
+    let missing: Vec<Uuid> = ids
+        .iter()
+        .filter(|id| !snippets.contains_key(id))
+        .copied()
+        .collect();
+    let forms = wanted.join(" OR ");
+    let rows: Vec<(Uuid, String)> = sqlx::query_as(
+        "SELECT t.document, ts_headline(q.config, left(t.text, 150000), q.query,
+                    'StartSel=\"\", StopSel=\"\", MaxWords=30, MinWords=15')
+         FROM document_texts t JOIN document_search s USING (document), LATERAL (
+             SELECT config, websearch_to_tsquery(config, search_form($2)) AS query
+             FROM unnest('{german, english}'::regconfig[]) AS config
+             WHERE to_tsvector(config, left(t.text, 150000))
+                       @@ websearch_to_tsquery(config, search_form($2))
+             LIMIT 1
+         ) q
+         WHERE t.document = ANY($1)",
+    )
+    .bind(&missing)
+    .bind(&forms)
+    .fetch_all(conn)
+    .await?;
+    snippets.extend(
+        rows.into_iter()
+            .map(|(id, part)| (id, excerpt(&part, true, true))),
+    );
+    Ok(snippets)
 }
 
-/// Largest char boundary at or below `index`. Lowercasing can shift byte
-/// offsets for non-ASCII text, so a position found in the lowercased copy
-/// must be clamped before slicing the original.
-fn floor_char_boundary(text: &str, mut index: usize) -> usize {
-    index = index.min(text.len());
-    while !text.is_char_boundary(index) {
-        index -= 1;
+/// Whole words only, on one line, with `…` where something is left out.
+fn excerpt(part: &str, before: bool, after: bool) -> String {
+    let mut words: Vec<&str> = part.split_whitespace().collect();
+    if before && words.len() > 2 && !part.starts_with(char::is_whitespace) {
+        words.remove(0);
     }
-    index
+    if after && words.len() > 2 && !part.ends_with(char::is_whitespace) {
+        words.pop();
+    }
+    let mark = |cut: bool| if cut { "…" } else { "" };
+    format!("{}{}{}", mark(before), words.join(" "), mark(after))
 }
 
 /// `GET /search` — the unified search endpoint (SEARCH-01/02/05).
@@ -294,20 +646,22 @@ pub async fn search(
     Principal(actor): Principal,
     Query(query): Query<SearchQuery>,
 ) -> Result<Json<SearchResponse>, ApiError> {
-    let criteria = Criteria::compile(
+    let mut criteria = Criteria::compile(
         query.text.as_deref(),
         query.filter.as_deref(),
         query.folder.as_deref(),
         query.created_after,
         query.created_before,
     )?;
-    let mut matches = run_query(&state, &actor, &criteria).await?;
+    let mut conn = state.pool.acquire().await?;
+    let mut matches = run_query(&mut conn, &actor, &mut criteria).await?;
+    rank(&mut conn, &mut matches, &criteria.text).await?;
 
     let total = matches.len();
-    if let Some(limit) = query.limit {
-        matches.truncate(limit);
-    }
-    let hits = matches.into_iter().map(to_hit).collect();
+    let from = query.offset.unwrap_or(0).min(total);
+    let limit = query.limit.unwrap_or(DEFAULT_LIMIT).min(MAX_LIMIT);
+    let page = &matches[from..(from + limit).min(total)];
+    let hits = to_hits(&mut conn, page, &criteria.text).await?;
 
     Ok(Json(SearchResponse { total, hits }))
 }
@@ -350,8 +704,8 @@ pub async fn folders(
         .transpose()?
         .unwrap_or_else(|| "/".to_string());
 
-    let criteria = Criteria::compile(None, None, None, None, None)?;
-    let visible = run_query(&state, &actor, &criteria).await?;
+    let mut conn = state.pool.acquire().await?;
+    let visible = run_query(&mut conn, &actor, &mut Criteria::default()).await?;
 
     // Path prefix child folders extend: "" at the root (paths start with
     // '/'), the folder itself everywhere else.
@@ -360,11 +714,11 @@ pub async fn folders(
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut direct = Vec::new();
     for found in visible {
-        let Some(folder) = found.record.folder.clone() else {
+        let Some(folder) = &found.folder else {
             continue;
         };
-        if folder == under {
-            direct.push(to_hit(found));
+        if *folder == under {
+            direct.push(found);
         } else if let Some(rest) = folder.strip_prefix(prefix)
             && let Some(child) = rest.strip_prefix('/').and_then(|r| r.split('/').next())
         {
@@ -384,7 +738,7 @@ pub async fn folders(
     Ok(Json(FolderListing {
         folder: under,
         subfolders,
-        documents: direct,
+        documents: to_hits(&mut conn, &direct, &[]).await?,
     }))
 }
 
@@ -436,19 +790,20 @@ pub async fn timeline(
     Principal(actor): Principal,
     Query(query): Query<TimelineQuery>,
 ) -> Result<Json<Vec<TimelineBucket>>, ApiError> {
-    let criteria = Criteria::compile(
+    let mut criteria = Criteria::compile(
         query.text.as_deref(),
         query.filter.as_deref(),
         query.folder.as_deref(),
         query.created_after,
         query.created_before,
     )?;
-    let matches = run_query(&state, &actor, &criteria).await?;
+    let mut conn = state.pool.acquire().await?;
+    let matches = run_query(&mut conn, &actor, &mut criteria).await?;
 
     let mut buckets: BTreeMap<String, usize> = BTreeMap::new();
-    for Match { record, .. } in &matches {
+    for found in &matches {
         *buckets
-            .entry(query.granularity.bucket(record.created_at))
+            .entry(query.granularity.bucket(found.created_at))
             .or_default() += 1;
     }
 
@@ -475,4 +830,36 @@ pub async fn resolve(
     let record = documents::load_authorized(&mut conn, id, DocumentAction::View, &actor).await?;
     audit::record_read(&mut conn, &actor.user, "document.read", &record, json!({})).await?;
     Ok(Json(record))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quotes_keep_words_together() {
+        let word = |text: &str, exact| Word {
+            text: text.into(),
+            exact,
+            filler: false,
+        };
+        assert_eq!(
+            words(r#"rent "annual  report" 2026 """#),
+            [
+                word("rent", false),
+                word("annual report", true),
+                word("2026", false)
+            ]
+        );
+        assert_eq!(words(r#"5" pipe"#)[1], word("pipe", true));
+    }
+
+    #[test]
+    fn excerpts_do_not_begin_or_end_within_a_word() {
+        assert_eq!(
+            excerpt("alf the\nwords  are cu", true, true),
+            "…the words are…"
+        );
+        assert_eq!(excerpt("short text", false, false), "short text");
+    }
 }
