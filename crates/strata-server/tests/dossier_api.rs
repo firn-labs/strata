@@ -2,27 +2,26 @@
 //! ACCESS-09).
 //!
 //! These drive the real router in-process, exactly like the status API
-//! tests: placeholder-auth headers in, JSON out.
+//! tests: a signed-in caller, JSON in and out.
 
-use std::sync::Arc;
+mod common;
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use common::Server;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use strata_server::{AppState, app};
-use tower::ServiceExt;
+use strata_server::AppState;
 
-fn server(pool: PgPool) -> Router {
-    app(Arc::new(AppState::new(pool)))
+async fn server(pool: PgPool) -> Server {
+    common::serve(&pool, AppState::new(pool.clone())).await
 }
 
 /// Send one request as `user` (with optional comma-separated groups) and
 /// return status code plus parsed JSON body.
 async fn send(
-    server: &Router,
+    server: &Server,
     method: &str,
     uri: &str,
     identity: Option<(&str, &str)>,
@@ -30,9 +29,9 @@ async fn send(
 ) -> (StatusCode, Value) {
     let mut request = Request::builder().method(method).uri(uri);
     if let Some((user, groups)) = identity {
-        request = request.header("x-strata-user", user);
+        request = request.header(common::USER, user);
         if !groups.is_empty() {
-            request = request.header("x-strata-groups", groups);
+            request = request.header(common::GROUPS, groups);
         }
     }
     let request = match body {
@@ -54,7 +53,7 @@ async fn send(
     (status, value)
 }
 
-async fn create_dossier(server: &Router, user: &str, name: &str) -> Value {
+async fn create_dossier(server: &Server, user: &str, name: &str) -> Value {
     let (status, dossier) = send(
         server,
         "POST",
@@ -69,13 +68,13 @@ async fn create_dossier(server: &Router, user: &str, name: &str) -> Value {
 
 /// Create a document owned by `user` and move it to `in_use`, so that under
 /// the baseline policy anyone may view (and therefore file) it.
-async fn create_active_document(server: &Router, user: &str, title: &str) -> String {
+async fn create_active_document(server: &Server, user: &str, title: &str) -> String {
     let (status, doc) = send(
         server,
         "POST",
         "/documents",
         Some((user, "")),
-        Some(json!({ "title": title })),
+        Some(common::filed(json!({ "title": title }))),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -94,7 +93,7 @@ async fn create_active_document(server: &Router, user: &str, title: &str) -> Str
 }
 
 async fn add_document_entry(
-    server: &Router,
+    server: &Server,
     identity: (&str, &str),
     dossier_id: &str,
     document_id: &str,
@@ -111,7 +110,7 @@ async fn add_document_entry(
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn dossiers_start_private_to_their_creator_with_their_metadata(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let (status, dossier) = send(
         &server,
         "POST",
@@ -146,7 +145,7 @@ async fn dossiers_start_private_to_their_creator_with_their_metadata(pool: PgPoo
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn one_document_appears_in_many_dossiers_by_reference(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let doc = create_active_document(&server, "alice", "framework contract").await;
     let file_a = create_dossier(&server, "alice", "Client A").await;
     let file_b = create_dossier(&server, "alice", "Client B").await;
@@ -208,7 +207,7 @@ async fn one_document_appears_in_many_dossiers_by_reference(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn dossiers_reference_external_and_physical_records(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let dossier = create_dossier(&server, "alice", "Property purchase").await;
     let id = dossier["id"].as_str().unwrap();
 
@@ -237,14 +236,14 @@ async fn dossiers_reference_external_and_physical_records(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn documents_the_caller_cannot_view_cannot_be_filed(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     // Bob's draft is invisible to alice under the baseline policy.
     let (_, draft) = send(
         &server,
         "POST",
         "/documents",
         Some(("bob", "")),
-        Some(json!({ "title": "bob's secret draft" })),
+        Some(common::filed(json!({ "title": "bob's secret draft" }))),
     )
     .await;
     let draft_id = draft["id"].as_str().unwrap();
@@ -268,7 +267,7 @@ async fn documents_the_caller_cannot_view_cannot_be_filed(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn dossier_metadata_is_user_extendable(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let dossier = create_dossier(&server, "alice", "HR file Miller").await;
     let id = dossier["id"].as_str().unwrap();
 
@@ -305,7 +304,7 @@ async fn dossier_metadata_is_user_extendable(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn teams_administer_their_dossiers_through_the_acl(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let dossier = create_dossier(&server, "alice", "Team space").await;
     let id = dossier["id"].as_str().unwrap();
 
@@ -381,7 +380,7 @@ async fn teams_administer_their_dossiers_through_the_acl(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn per_entry_access_narrows_visibility_inside_a_shared_dossier(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let dossier = create_dossier(&server, "alice", "Project Aurora").await;
     let id = dossier["id"].as_str().unwrap();
 
@@ -470,7 +469,7 @@ async fn per_entry_access_narrows_visibility_inside_a_shared_dossier(pool: PgPoo
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn entry_access_administration_requires_manage_rights(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let dossier = create_dossier(&server, "alice", "Managed file").await;
     let id = dossier["id"].as_str().unwrap();
     send(

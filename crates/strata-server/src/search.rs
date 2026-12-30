@@ -28,14 +28,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use strata_common::{
     Actor, Confidentiality, DocumentAction, DocumentId, DocumentRef, DocumentStatus, FilterExpr,
-    StatusPolicy,
 };
 use uuid::Uuid;
 
+use crate::access::Access;
 use crate::documents::{self, DocumentRecord, normalize_folder, select_documents};
 use crate::error::ApiError;
 use crate::identity::Principal;
-use crate::{AppState, audit, policy};
+use crate::{AppState, audit};
 
 /// One search result. Carries the document's stable reference (SEARCH-04)
 /// and enough descriptive fields to render a result list without a second
@@ -204,7 +204,7 @@ async fn run_query(
     criteria: &Criteria,
 ) -> Result<Vec<Match>, ApiError> {
     let mut conn = state.pool.acquire().await?;
-    let policy: StatusPolicy = policy::current(&mut conn).await?;
+    let access = Access::everywhere(&mut conn, actor).await?;
     let records = sqlx::query(select_documents!())
         .try_map(documents::from_row)
         .fetch_all(&mut *conn)
@@ -223,8 +223,7 @@ async fn run_query(
 
     let mut matches = Vec::new();
     for record in records {
-        let is_owner = record.owner == actor.user;
-        if !policy.allows(record.status, DocumentAction::View, actor, is_owner) {
+        if !access.allows(&record, DocumentAction::View) {
             continue;
         }
         let text = texts.get(&record.id.0).map(String::as_str);

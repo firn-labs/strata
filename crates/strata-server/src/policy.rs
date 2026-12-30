@@ -4,10 +4,9 @@
 //! API-first rule demands that assignment happen over the API — so policies
 //! are server state, not configuration baked into the binary.
 //!
-//! Any authenticated caller may replace a policy for now; restricting this
-//! to administrators is part of the named-access-management work (ACCESS-09)
-//! that brings real roles.
+//! Every signed-in caller may read the policies, administrators replace them.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use axum::Json;
@@ -16,11 +15,11 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sqlx::PgConnection;
 use sqlx::types::Json as Jsonb;
-use strata_common::{Actor, PlacementPolicy, RetentionPlan, StatusPolicy};
+use strata_common::{Actor, PlacementPolicy, RetentionPlan, StatusPolicy, Trustee};
 
 use crate::error::ApiError;
-use crate::identity::Principal;
-use crate::{AppState, audit};
+use crate::identity::{Administrator, Principal};
+use crate::{AppState, access, audit};
 
 /// A policy kept in the `settings` table.
 pub(crate) trait Setting: Serialize + DeserializeOwned + Send + Unpin + 'static {
@@ -65,8 +64,10 @@ async fn put<T: Setting + Sync>(
     state: &AppState,
     actor: &Actor,
     value: T,
+    named: Vec<Trustee>,
 ) -> Result<Json<T>, ApiError> {
     let mut tx = state.pool.begin().await?;
+    access::check_trustees(&mut tx, named.iter().collect()).await?;
     let previous: T = current(&mut tx).await?;
     sqlx::query(
         "INSERT INTO settings (key, value) VALUES ($1, $2)
@@ -99,10 +100,12 @@ pub async fn status_show(
 /// `PUT /policy/status` — replace the policy; takes effect immediately.
 pub async fn status_replace(
     State(state): State<Arc<AppState>>,
-    Principal(actor): Principal,
+    Administrator(actor): Administrator,
     Json(policy): Json<StatusPolicy>,
 ) -> Result<Json<StatusPolicy>, ApiError> {
-    put(&state, &actor, policy).await
+    let trustees = policy.rules.values().flat_map(BTreeMap::values).flatten();
+    let named = trustees.cloned().collect();
+    put(&state, &actor, policy, named).await
 }
 
 /// `GET /policy/placement` — the placement policy currently in force.
@@ -119,10 +122,10 @@ pub async fn placement_show(
 /// when their document is next reclassified.
 pub async fn placement_replace(
     State(state): State<Arc<AppState>>,
-    Principal(actor): Principal,
+    Administrator(actor): Administrator,
     Json(policy): Json<PlacementPolicy>,
 ) -> Result<Json<PlacementPolicy>, ApiError> {
-    put(&state, &actor, policy).await
+    put(&state, &actor, policy, Vec::new()).await
 }
 
 /// `GET /retention/plan` — the retention plan currently in force.
@@ -136,8 +139,8 @@ pub async fn plan_show(
 /// `PUT /retention/plan` — replace the plan; takes effect immediately.
 pub async fn plan_replace(
     State(state): State<Arc<AppState>>,
-    Principal(actor): Principal,
+    Administrator(actor): Administrator,
     Json(plan): Json<RetentionPlan>,
 ) -> Result<Json<RetentionPlan>, ApiError> {
-    put(&state, &actor, plan).await
+    put(&state, &actor, plan, Vec::new()).await
 }

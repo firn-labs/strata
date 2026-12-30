@@ -9,6 +9,8 @@ RUN cargo build --release -p strata-server
 FROM debian:trixie-slim
 RUN useradd --system --uid 10001 strata
 COPY --from=builder /app/target/release/strata-server /usr/local/bin/strata-server
+# For verifying the identity provider's certificate.
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 # Content lives here; a volume mounted over it inherits the ownership.
 RUN mkdir -p /var/lib/strata && chown strata /var/lib/strata
 ENV STRATA_STORAGE_ROOT=/var/lib/strata/blobs

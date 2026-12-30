@@ -29,6 +29,7 @@ use strata_common::{
     EntryReference, Trustee,
 };
 
+use crate::access::check_trustees;
 use crate::error::ApiError;
 use crate::identity::Principal;
 use crate::{AppState, audit, documents};
@@ -315,6 +316,8 @@ pub async fn replace_acl(
     let mut tx = state.pool.begin().await?;
     let mut record = load(&mut tx, id, DossierAction::Manage, &actor, true).await?;
 
+    let named = acl.view.iter().chain(&acl.edit).chain(&acl.manage);
+    check_trustees(&mut tx, named.collect()).await?;
     let previous = std::mem::replace(&mut record.acl, acl);
     record.updated_at = strata_db::now();
 
@@ -371,6 +374,7 @@ pub async fn add_entry(
         }
     }
 
+    check_trustees(&mut tx, body.access.iter().flatten().collect()).await?;
     let now = strata_db::now();
     let entry = DossierEntry {
         id: DossierEntryId::new(),
@@ -476,6 +480,7 @@ pub async fn set_entry_access(
         .iter_mut()
         .find(|entry| entry.id == entry_id)
         .ok_or(ApiError::EntryNotFound(entry_id))?;
+    check_trustees(&mut tx, body.access.iter().flatten().collect()).await?;
     let previous = std::mem::replace(&mut entry.access, body.access);
     let details = json!({ "entry": entry_id, "from": previous, "to": entry.access });
     sqlx::query("UPDATE dossier_entries SET access = $2 WHERE id = $1")

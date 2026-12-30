@@ -4,7 +4,7 @@
 
 Strata is a highly customizable, self-hosted DMS built as three cleanly separated layers: a fast Rust core that abstracts *where* documents live, a visual workflow engine that lets every department decide *how* documents move, and a frontend with a built-in interface builder that lets teams shape *what* they see — all without writing code, and with full code access when they want it.
 
-> ⚠️ **Status: early groundwork.** The server and the workflow engine have working, durable APIs, but there is no login and no user interface yet. Do not expose Strata to a network. See the [roadmap](docs/roadmap.md).
+> ⚠️ **Status: early groundwork.** The server and the workflow engine have working, durable APIs, but there is no user interface yet. See the [roadmap](docs/roadmap.md).
 
 ## Architecture
 
@@ -82,7 +82,9 @@ cp deploy/.env.example deploy/.env    # then fill it in
 docker compose -f deploy/docker-compose.yml up --build
 ```
 
-Strata is then at http://localhost:8000: the server under `/api/`, the workflow engine under `/workflow/`.
+Strata is then at http://localhost:8000: the server under `/api/`, the workflow engine under `/workflow/`. The server's log contains the code for creating the first administrator, see [docs/access-api.md](docs/access-api.md).
+
+The stack listens on this machine only. To make it available to others, put a reverse proxy with HTTPS in front and set `STRATA_PUBLIC_URL`; passwords must not travel over plain HTTP.
 
 A complete backup consists of the database, the `strata-data` volume, and `STRATA_OPERATOR_KEY`. Without the key, encrypted content cannot be read.
 

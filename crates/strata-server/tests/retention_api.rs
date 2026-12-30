@@ -5,28 +5,27 @@
 //! plan rule with `retain_for_days: 0`) is already expired, a deadline in
 //! the distant future never expires within a test run.
 
-use std::sync::Arc;
+mod common;
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use common::Server;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use strata_server::{AppState, app};
-use tower::ServiceExt;
+use strata_server::AppState;
 
 const PAST: &str = "2000-01-01T00:00:00Z";
 const FUTURE: &str = "2099-01-01T00:00:00Z";
 
-fn server(pool: PgPool) -> Router {
-    app(Arc::new(AppState::new(pool)))
+async fn server(pool: PgPool) -> Server {
+    common::serve(&pool, AppState::new(pool.clone())).await
 }
 
 /// Send one request as `user` (with optional comma-separated groups) and
 /// return status code plus parsed JSON body.
 async fn send(
-    server: &Router,
+    server: &Server,
     method: &str,
     uri: &str,
     identity: Option<(&str, &str)>,
@@ -34,9 +33,9 @@ async fn send(
 ) -> (StatusCode, Value) {
     let mut request = Request::builder().method(method).uri(uri);
     if let Some((user, groups)) = identity {
-        request = request.header("x-strata-user", user);
+        request = request.header(common::USER, user);
         if !groups.is_empty() {
-            request = request.header("x-strata-groups", groups);
+            request = request.header(common::GROUPS, groups);
         }
     }
     let request = match body {
@@ -59,7 +58,7 @@ async fn send(
 }
 
 /// Create a document for `user` and return its id.
-async fn create_document(server: &Router, user: &str, body: Value) -> String {
+async fn create_document(server: &Server, user: &str, body: Value) -> String {
     let (status, doc) = send(server, "POST", "/documents", Some((user, "")), Some(body)).await;
     assert_eq!(status, StatusCode::CREATED);
     doc["id"].as_str().unwrap().to_owned()
@@ -67,7 +66,7 @@ async fn create_document(server: &Router, user: &str, body: Value) -> String {
 
 /// Walk a document forward from wherever it currently is into `target`
 /// status, as its owner.
-async fn advance(server: &Router, user: &str, id: &str, target: &str) {
+async fn advance(server: &Server, user: &str, id: &str, target: &str) {
     const CHAIN: [&str; 4] = ["draft", "in_use", "archived", "deletable"];
     let (status, doc) = send(
         server,
@@ -95,7 +94,7 @@ async fn advance(server: &Router, user: &str, id: &str, target: &str) {
 }
 
 async fn set_deadline(
-    server: &Router,
+    server: &Server,
     user: &str,
     id: &str,
     delete_after: &str,
@@ -112,7 +111,7 @@ async fn set_deadline(
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn deadlines_cannot_be_set_before_archive_time(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let id = create_document(&server, "alice", json!({ "title": "contract" })).await;
 
     // Draft and in-use: too early — the retention clock starts at archiving.
@@ -134,7 +133,7 @@ async fn deadlines_cannot_be_set_before_archive_time(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn deletion_is_blocked_until_the_deadline_and_certified_after(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let id = create_document(&server, "alice", json!({ "title": "tax records" })).await;
     advance(&server, "alice", &id, "archived").await;
     set_deadline(&server, "alice", &id, FUTURE).await;
@@ -183,7 +182,7 @@ async fn deletion_is_blocked_until_the_deadline_and_certified_after(pool: PgPool
         &server,
         "GET",
         "/retention/deletions",
-        Some(("auditor", "")),
+        Some(("admin", "")),
         None,
     )
     .await;
@@ -193,7 +192,7 @@ async fn deletion_is_blocked_until_the_deadline_and_certified_after(pool: PgPool
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn archiving_applies_the_standard_deadline_from_the_retention_plan(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
 
     // Standard deadlines per document type and team (PRESERVE-06): the
     // type+team rule is more specific than the type-only rule and wins.
@@ -259,7 +258,7 @@ async fn archiving_applies_the_standard_deadline_from_the_retention_plan(pool: P
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn explicit_deadlines_survive_reactivation_and_are_not_overwritten_by_the_plan(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     send(
         &server,
         "PUT",
@@ -304,7 +303,7 @@ async fn explicit_deadlines_survive_reactivation_and_are_not_overwritten_by_the_
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn the_sweep_deletes_or_notifies_per_document_class(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     send(
         &server,
         "PUT",
@@ -336,7 +335,7 @@ async fn the_sweep_deletes_or_notifies_per_document_class(pool: PgPool) {
         &server,
         "POST",
         "/retention/sweep",
-        Some(("retention-engine", "")),
+        Some(("admin", "")),
         None,
     )
     .await;
@@ -347,7 +346,7 @@ async fn the_sweep_deletes_or_notifies_per_document_class(pool: PgPool) {
     assert_eq!(deleted.len(), 1);
     assert_eq!(deleted[0]["document"], log);
     assert_eq!(deleted[0]["trigger"], "retention_expiry");
-    assert_eq!(deleted[0]["deleted_by"], "retention-engine");
+    assert_eq!(deleted[0]["deleted_by"], "admin");
     let (status, _) = send(
         &server,
         "GET",
@@ -390,7 +389,7 @@ async fn the_sweep_deletes_or_notifies_per_document_class(pool: PgPool) {
         &server,
         "POST",
         "/retention/sweep",
-        Some(("retention-engine", "")),
+        Some(("admin", "")),
         None,
     )
     .await;
@@ -403,7 +402,7 @@ async fn the_sweep_deletes_or_notifies_per_document_class(pool: PgPool) {
         &server,
         "GET",
         "/retention/deletions",
-        Some(("auditor", "")),
+        Some(("admin", "")),
         None,
     )
     .await;
@@ -413,7 +412,7 @@ async fn the_sweep_deletes_or_notifies_per_document_class(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn expired_documents_without_a_plan_rule_are_notified_never_auto_deleted(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let id = create_document(&server, "alice", json!({ "title": "orphan" })).await;
     advance(&server, "alice", &id, "archived").await;
     set_deadline(&server, "alice", &id, PAST).await;
@@ -422,7 +421,7 @@ async fn expired_documents_without_a_plan_rule_are_notified_never_auto_deleted(p
         &server,
         "POST",
         "/retention/sweep",
-        Some(("retention-engine", "")),
+        Some(("admin", "")),
         None,
     )
     .await;
@@ -432,7 +431,7 @@ async fn expired_documents_without_a_plan_rule_are_notified_never_auto_deleted(p
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn reactivated_documents_are_left_alone_by_the_sweep(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     send(
         &server,
         "PUT",
@@ -458,7 +457,7 @@ async fn reactivated_documents_are_left_alone_by_the_sweep(pool: PgPool) {
         &server,
         "POST",
         "/retention/sweep",
-        Some(("retention-engine", "")),
+        Some(("admin", "")),
         None,
     )
     .await;
@@ -468,7 +467,7 @@ async fn reactivated_documents_are_left_alone_by_the_sweep(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn deletion_permissions_follow_the_status_policy(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let id = create_document(&server, "alice", json!({ "title": "guarded" })).await;
     advance(&server, "alice", &id, "archived").await;
 
@@ -500,7 +499,7 @@ async fn deletion_permissions_follow_the_status_policy(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn deleting_a_document_purges_its_dossier_references(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let id = create_document(&server, "alice", json!({ "title": "filed doc" })).await;
     advance(&server, "alice", &id, "in_use").await;
 

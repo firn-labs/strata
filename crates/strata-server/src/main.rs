@@ -6,14 +6,18 @@
 //! this service over its HTTP API — nothing else touches storage.
 //!
 //! All routes and behavior live in the library (`lib.rs`); this binary
-//! only binds the listener.
+//! only reads the configuration and binds the listener.
+//!
+//! `strata-server reset-password <user>` gives an account a new password
+//! instead, for operators who locked themselves out.
 
 use std::sync::Arc;
 
 use anyhow::Context;
 use strata_common::BackendLocation;
 use strata_server::{
-    AppState, DEFAULT_MAX_UPLOAD_BYTES, MIGRATOR, OperatorKey, SCHEMA, SERVICE, StorageBackend, app,
+    AppState, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_PUBLIC_URL, MIGRATOR, OperatorKey, SCHEMA, SERVICE,
+    SsoConfig, StorageBackend, app,
 };
 use strata_storage::LocalFsProvider;
 
@@ -25,6 +29,58 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    match arguments.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+        [] => serve().await,
+        ["reset-password", user] => {
+            let password = strata_server::reset_password(&connect().await?, user).await?;
+            println!("New password of {user}: {password}");
+            Ok(())
+        }
+        _ => anyhow::bail!("usage: strata-server [reset-password <user>]"),
+    }
+}
+
+async fn connect() -> anyhow::Result<sqlx::PgPool> {
+    let database_url = std::env::var("DATABASE_URL")
+        .context("DATABASE_URL must be set, e.g. postgres://strata:password@localhost/strata")?;
+    strata_db::connect(&database_url, SCHEMA, &MIGRATOR)
+        .await
+        .context("cannot open the database")
+}
+
+/// An environment variable; set but empty counts as not set, because that is
+/// what compose files make of optional settings.
+fn setting(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
+
+/// Single sign-on, if an issuer is configured.
+fn sso_config() -> anyhow::Result<Option<SsoConfig>> {
+    let Some(issuer) = setting("STRATA_SSO_ISSUER") else {
+        return Ok(None);
+    };
+    Ok(Some(SsoConfig {
+        issuer,
+        client_id: setting("STRATA_SSO_CLIENT_ID")
+            .context("STRATA_SSO_ISSUER needs STRATA_SSO_CLIENT_ID")?,
+        client_secret: setting("STRATA_SSO_CLIENT_SECRET")
+            .context("STRATA_SSO_ISSUER needs STRATA_SSO_CLIENT_SECRET")?,
+        scopes: setting("STRATA_SSO_SCOPES")
+            .unwrap_or_else(|| "profile email".into())
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+        groups_claim: setting("STRATA_SSO_GROUPS_CLAIM").unwrap_or_else(|| "groups".into()),
+        create_accounts: match setting("STRATA_SSO_CREATE_ACCOUNTS").as_deref() {
+            None | Some("true") => true,
+            Some("false") => false,
+            Some(_) => anyhow::bail!("STRATA_SSO_CREATE_ACCOUNTS must be true or false"),
+        },
+    }))
+}
+
+async fn serve() -> anyhow::Result<()> {
     // The operator-owned encryption key (STORE-04). There is no default:
     // content encrypted with a key nobody kept would be lost.
     let operator_key = std::env::var("STRATA_OPERATOR_KEY")
@@ -35,11 +91,7 @@ async fn main() -> anyhow::Result<()> {
              create one with `openssl rand -hex 32` and keep a copy in a safe place",
         )?;
 
-    let database_url = std::env::var("DATABASE_URL")
-        .context("DATABASE_URL must be set, e.g. postgres://strata:password@localhost/strata")?;
-    let pool = strata_db::connect(&database_url, SCHEMA, &MIGRATOR)
-        .await
-        .context("cannot open the database")?;
+    let pool = connect().await?;
 
     let max_upload_bytes = match std::env::var("STRATA_MAX_UPLOAD_MB") {
         Ok(megabytes) => megabytes
@@ -59,13 +111,34 @@ async fn main() -> anyhow::Result<()> {
         provider: Arc::new(LocalFsProvider::new(storage_root)),
     }];
 
-    let state =
-        AppState::with_storage(pool, backends, operator_key).max_upload_bytes(max_upload_bytes);
+    let public_url = setting("STRATA_PUBLIC_URL").unwrap_or_else(|| DEFAULT_PUBLIC_URL.into());
+    let mut state = AppState::with_storage(pool, backends, operator_key)
+        .max_upload_bytes(max_upload_bytes)
+        .public_url(&public_url);
+    if let Some(sso) = sso_config()? {
+        tracing::info!(issuer = sso.issuer, "offering single sign-on");
+        state = state.sso(sso);
+    }
     anyhow::ensure!(
         state.operator_key_matches().await?,
         "STRATA_OPERATOR_KEY differs from the key this installation was set up with; \
          existing encrypted content cannot be read with it"
     );
+
+    let workflow_token = setting("STRATA_WORKFLOW_TOKEN");
+    anyhow::ensure!(
+        workflow_token
+            .as_ref()
+            .is_none_or(|token| token.len() >= 32),
+        "STRATA_WORKFLOW_TOKEN needs at least 32 characters; \
+         create one with `openssl rand -hex 32`"
+    );
+    state.set_workflow_token(workflow_token.as_deref()).await?;
+
+    if let Some(code) = state.pending_setup_code().await? {
+        tracing::warn!("Strata is not set up yet. Setup code: {code}");
+    }
+
     let app = app(Arc::new(state));
 
     let addr = std::env::var("STRATA_SERVER_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());

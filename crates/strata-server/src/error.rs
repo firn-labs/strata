@@ -110,8 +110,34 @@ pub enum ApiError {
     #[error("the request failed unexpectedly")]
     Internal,
 
+    /// Also returned when a folder exists but the caller has no access.
+    #[error("folder {0} was not found")]
+    FolderNotFound(String),
+
     #[error("{0}")]
     Unauthenticated(&'static str),
+
+    #[error("wrong user name or password")]
+    WrongCredentials,
+
+    #[error("too many failed attempts; try again in a minute")]
+    TooManyAttempts,
+
+    #[error("{0}")]
+    Sso(&'static str),
+
+    // For rules that no caller needs to tell apart by type.
+    #[error("{0}")]
+    NotAllowed(&'static str),
+
+    #[error("{0}")]
+    NotFound(String),
+
+    #[error("{0}")]
+    Conflict(String),
+
+    #[error("{0}")]
+    Invalid(String),
 }
 
 impl From<sqlx::Error> for ApiError {
@@ -151,7 +177,15 @@ impl ApiError {
             ApiError::InvalidFilter(_) => StatusCode::BAD_REQUEST,
             ApiError::InvalidFolder(_) => StatusCode::BAD_REQUEST,
             ApiError::InvalidReference(_) => StatusCode::BAD_REQUEST,
+            ApiError::FolderNotFound(_) => StatusCode::NOT_FOUND,
             ApiError::Unauthenticated(_) => StatusCode::UNAUTHORIZED,
+            ApiError::WrongCredentials => StatusCode::UNAUTHORIZED,
+            ApiError::TooManyAttempts => StatusCode::TOO_MANY_REQUESTS,
+            ApiError::Sso(_) => StatusCode::FORBIDDEN,
+            ApiError::NotAllowed(_) => StatusCode::FORBIDDEN,
+            ApiError::NotFound(_) => StatusCode::NOT_FOUND,
+            ApiError::Conflict(_) => StatusCode::CONFLICT,
+            ApiError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
         }
     }
 }

@@ -5,7 +5,7 @@
 //! with the same step trace. These tests drive two real routers in-process
 //! to prove exactly that.
 
-use std::sync::Arc;
+mod common;
 
 use axum::Router;
 use axum::body::Body;
@@ -13,12 +13,7 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use strata_workflow::{AppState, app};
 use tower::ServiceExt;
-
-fn server(pool: PgPool) -> Router {
-    app(Arc::new(AppState::new(pool)))
-}
 
 /// Another engine with a database of its own (a separate schema).
 async fn second_server(pool: &PgPool) -> Router {
@@ -31,24 +26,20 @@ async fn second_server(pool: &PgPool) -> Router {
         .await
         .unwrap();
     strata_workflow::MIGRATOR.run(&second).await.unwrap();
-    server(second)
+    common::engine(second).await
 }
 
-/// Send one request as `user` (with optional comma-separated groups) and
-/// return status code plus parsed JSON body.
+/// Send one request as `user` and return status code plus parsed JSON body.
 async fn send(
     server: &Router,
     method: &str,
     uri: &str,
-    identity: Option<(&str, &str)>,
+    user: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
     let mut request = Request::builder().method(method).uri(uri);
-    if let Some((user, groups)) = identity {
-        request = request.header("x-strata-user", user);
-        if !groups.is_empty() {
-            request = request.header("x-strata-groups", groups);
-        }
+    if let Some(user) = user {
+        request = request.header("authorization", format!("Bearer {user}"));
     }
     let request = match body {
         Some(json) => request
@@ -103,26 +94,19 @@ fn archive_flow() -> Value {
 }
 
 async fn register_flow(server: &Router, definition: Value) -> Value {
-    let (status, flow) = send(
-        server,
-        "POST",
-        "/flows",
-        Some(("alice", "")),
-        Some(definition),
-    )
-    .await;
+    let (status, flow) = send(server, "POST", "/flows", Some("alice"), Some(definition)).await;
     assert_eq!(status, StatusCode::CREATED, "{flow}");
     flow
 }
 
 async fn export_all(server: &Router) -> Value {
-    let (status, envelope) = send(server, "GET", "/flows/export", Some(("bob", "")), None).await;
+    let (status, envelope) = send(server, "GET", "/flows/export", Some("bob"), None).await;
     assert_eq!(status, StatusCode::OK, "{envelope}");
     envelope
 }
 
 async fn import(server: &Router, uri: &str, envelope: Value) -> (StatusCode, Value) {
-    send(server, "POST", uri, Some(("bob", "")), Some(envelope)).await
+    send(server, "POST", uri, Some("admin"), Some(envelope)).await
 }
 
 async fn trigger_run(server: &Router, flow_id: &str, trigger: &str, input: Value) -> Value {
@@ -130,7 +114,7 @@ async fn trigger_run(server: &Router, flow_id: &str, trigger: &str, input: Value
         server,
         "POST",
         &format!("/flows/{flow_id}/runs"),
-        Some(("carol", "")),
+        Some("carol"),
         Some(json!({ "trigger": trigger, "input": input })),
     )
     .await;
@@ -151,7 +135,7 @@ fn trace_fingerprint(run: &Value) -> Vec<Value> {
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn exports_wrap_flows_in_the_versioned_envelope(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
     register_flow(&server, invoice_flow()).await;
     let flow = register_flow(&server, archive_flow()).await;
 
@@ -170,7 +154,7 @@ async fn exports_wrap_flows_in_the_versioned_envelope(pool: PgPool) {
         &server,
         "GET",
         &format!("/flows/{id}/export"),
-        Some(("bob", "")),
+        Some("bob"),
         None,
     )
     .await;
@@ -184,7 +168,7 @@ async fn exports_wrap_flows_in_the_versioned_envelope(pool: PgPool) {
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn a_round_trip_preserves_definitions_and_behavior(pool: PgPool) {
     // Engine A: the system being replaced.
-    let source = server(pool.clone());
+    let source = common::engine(pool.clone()).await;
     let flow = register_flow(&source, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap().to_owned();
     register_flow(&source, archive_flow()).await;
@@ -203,7 +187,7 @@ async fn a_round_trip_preserves_definitions_and_behavior(pool: PgPool) {
         &target,
         "GET",
         &format!("/flows/{flow_id}"),
-        Some(("bob", "")),
+        Some("bob"),
         None,
     )
     .await;
@@ -223,7 +207,7 @@ async fn a_round_trip_preserves_definitions_and_behavior(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn imports_reject_foreign_formats_and_unknown_versions(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
 
     let (status, body) = import(
         &server,
@@ -246,7 +230,7 @@ async fn imports_reject_foreign_formats_and_unknown_versions(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn a_broken_flow_rejects_the_whole_import(pool: PgPool) {
-    let source = server(pool.clone());
+    let source = common::engine(pool.clone()).await;
     register_flow(&source, invoice_flow()).await;
     let mut envelope = export_all(&source).await;
 
@@ -265,13 +249,13 @@ async fn a_broken_flow_rejects_the_whole_import(pool: PgPool) {
     assert!(body["error"].as_str().unwrap().contains("nowhere"));
 
     // All-or-nothing: the valid flow was not imported either.
-    let (_, all) = send(&target, "GET", "/flows", Some(("bob", "")), None).await;
+    let (_, all) = send(&target, "GET", "/flows", Some("bob"), None).await;
     assert_eq!(all.as_array().unwrap().len(), 0);
 }
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn duplicate_ids_within_one_envelope_are_rejected(pool: PgPool) {
-    let source = server(pool.clone());
+    let source = common::engine(pool.clone()).await;
     register_flow(&source, invoice_flow()).await;
     let mut envelope = export_all(&source).await;
     let twin = envelope["flows"][0].clone();
@@ -284,7 +268,7 @@ async fn duplicate_ids_within_one_envelope_are_rejected(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn conflicting_imports_fail_replace_or_skip_explicitly(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
     register_flow(&server, invoice_flow()).await;
     let mut envelope = export_all(&server).await;
 
@@ -300,20 +284,20 @@ async fn conflicting_imports_fail_replace_or_skip_explicitly(pool: PgPool) {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(report["skipped"].as_array().unwrap().len(), 1);
     assert_eq!(report["imported"].as_array().unwrap().len(), 0);
-    let (_, all) = send(&server, "GET", "/flows", Some(("bob", "")), None).await;
+    let (_, all) = send(&server, "GET", "/flows", Some("bob"), None).await;
     assert_eq!(all[0]["name"], "Incoming invoices");
 
     // Replace: the imported definition wins.
     let (status, report) = import(&server, "/flows/import?on_conflict=replace", envelope).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(report["replaced"].as_array().unwrap().len(), 1);
-    let (_, all) = send(&server, "GET", "/flows", Some(("bob", "")), None).await;
+    let (_, all) = send(&server, "GET", "/flows", Some("bob"), None).await;
     assert_eq!(all[0]["name"], "Incoming invoices v2");
 }
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn export_and_import_require_identity(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
     for (method, uri) in [
         ("GET", "/flows/export"),
         ("POST", "/flows/import"),

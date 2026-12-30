@@ -4,13 +4,16 @@
 //! common metadata shapes) lives here so the server and the workflow
 //! engine always agree on the wire format.
 
+mod access;
 mod classification;
 mod dossier;
+mod identity;
 mod policy;
 mod retention;
 mod search;
 mod status;
 
+pub use access::{AccessLevel, AccessList};
 pub use classification::{
     BackendLocation, BlobPlacement, ClassificationChange, Confidentiality, PlacementDecision,
     PlacementPolicy, PlacementRule,
@@ -18,7 +21,8 @@ pub use classification::{
 pub use dossier::{
     DossierAcl, DossierAction, DossierEntry, DossierEntryId, DossierId, EntryReference,
 };
-pub use policy::{Actor, DocumentAction, StatusPolicy, Trustee};
+pub use identity::{Identity, SESSION_COOKIE, bearer_token, cookie, is_cross_origin};
+pub use policy::{Actor, DocumentAction, Standing, StatusPolicy, Trustee};
 pub use retention::{
     CertificateId, DeletionCertificate, DeletionTrigger, ExpiryAction, RetentionDeadline,
     RetentionNotification, RetentionPlan, RetentionRule, RetentionSource,

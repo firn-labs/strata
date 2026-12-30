@@ -13,6 +13,7 @@ strata-db.workspace = true
 strata-storage.workspace = true
 
 anyhow.workspace = true
+argon2.workspace = true
 axum.workspace = true
 bytes.workspace = true
 chacha20poly1305.workspace = true
@@ -20,6 +21,8 @@ futures-util.workspace = true
 infer.workspace = true
 jiff.workspace = true
 jiff-sqlx.workspace = true
+openidconnect.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -32,6 +35,7 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+base64 = "0.22"
 http-body-util.workspace = true
 tempfile = "3"
 tower.workspace = true

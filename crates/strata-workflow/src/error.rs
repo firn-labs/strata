@@ -41,6 +41,13 @@ pub enum ApiError {
 
     #[error("{0}")]
     Unauthenticated(&'static str),
+
+    #[error("{0}")]
+    NotAllowed(&'static str),
+
+    /// Without the core server, nobody can be identified.
+    #[error("the core server cannot be reached")]
+    ServerUnavailable,
 }
 
 impl From<sqlx::Error> for ApiError {
@@ -65,6 +72,8 @@ impl ApiError {
             ApiError::InvalidText => StatusCode::BAD_REQUEST,
             ApiError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
             ApiError::Unauthenticated(_) => StatusCode::UNAUTHORIZED,
+            ApiError::NotAllowed(_) => StatusCode::FORBIDDEN,
+            ApiError::ServerUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 }

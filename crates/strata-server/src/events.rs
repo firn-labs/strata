@@ -19,7 +19,7 @@ use strata_db::parse_enum;
 
 use crate::AppState;
 use crate::error::ApiError;
-use crate::identity::Principal;
+use crate::identity::Operator;
 
 /// Append a transition to the feed.
 ///
@@ -69,9 +69,11 @@ pub struct EventsQuery {
 }
 
 /// `GET /events/status?after=<seq>` — status-change events, oldest first.
+///
+/// The feed covers all documents, so it is not for everyone.
 pub async fn list(
     State(state): State<Arc<AppState>>,
-    Principal(_actor): Principal,
+    Operator(_): Operator,
     Query(query): Query<EventsQuery>,
 ) -> Result<Json<Vec<StatusChangedEvent>>, ApiError> {
     let events = sqlx::query("SELECT * FROM status_events WHERE seq > $1 ORDER BY seq")

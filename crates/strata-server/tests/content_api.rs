@@ -2,19 +2,20 @@
 //! guarantees around them: nothing is overwritten, nothing damaged is served
 //! as if it were fine, and everything survives a restart.
 
+mod common;
+
 use std::path::Path;
 use std::sync::Arc;
 
-use axum::Router;
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, Request, StatusCode};
+use common::Server;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use strata_common::BackendLocation;
-use strata_server::{AppState, OperatorKey, StorageBackend, app};
+use strata_server::{AppState, OperatorKey, StorageBackend};
 use strata_storage::LocalFsProvider;
-use tower::ServiceExt;
 
 const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 const PDF: &[u8] = b"%PDF-1.7\nfirst";
@@ -30,27 +31,33 @@ fn state(pool: &PgPool, root: &Path) -> AppState {
     AppState::with_storage(pool.clone(), vec![backend], key)
 }
 
-fn server(pool: &PgPool, root: &Path) -> Router {
-    app(Arc::new(state(pool, root)))
+async fn server(pool: &PgPool, root: &Path) -> Server {
+    common::serve(pool, state(pool, root)).await
 }
 
-async fn raw(server: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, Bytes) {
+async fn raw(server: &Server, request: Request<Body>) -> (StatusCode, HeaderMap, Bytes) {
     let response = server.clone().oneshot(request).await.unwrap();
     let (parts, body) = response.into_parts();
     let bytes = body.collect().await.unwrap().to_bytes();
     (parts.status, parts.headers, bytes)
 }
 
+/// A request from alice; retention belongs to the administrator.
 fn request(method: &str, uri: &str, body: Body) -> Request<Body> {
+    let user = if uri.starts_with("/retention") {
+        "admin"
+    } else {
+        "alice"
+    };
     Request::builder()
         .method(method)
         .uri(uri)
-        .header("x-strata-user", "alice")
+        .header(common::USER, user)
         .body(body)
         .unwrap()
 }
 
-async fn send(server: &Router, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
+async fn send(server: &Server, method: &str, uri: &str, body: Value) -> (StatusCode, Value) {
     let mut request = request(method, uri, Body::from(body.to_string()));
     let json = "application/json".parse().unwrap();
     request.headers_mut().insert("content-type", json);
@@ -58,25 +65,25 @@ async fn send(server: &Router, method: &str, uri: &str, body: Value) -> (StatusC
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
-async fn get(server: &Router, uri: &str) -> (StatusCode, Value) {
+async fn get(server: &Server, uri: &str) -> (StatusCode, Value) {
     let (status, _, bytes) = raw(server, request("GET", uri, Body::empty())).await;
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
-async fn create(server: &Router, body: Value) -> String {
-    let (status, doc) = send(server, "POST", "/documents", body).await;
+async fn create(server: &Server, body: Value) -> String {
+    let (status, doc) = send(server, "POST", "/documents", common::filed(body)).await;
     assert_eq!(status, StatusCode::CREATED, "{doc}");
     format!("/documents/{}", doc["id"].as_str().unwrap())
 }
 
-async fn upload(server: &Router, doc: &str, query: &str, content: &[u8]) -> (StatusCode, Value) {
+async fn upload(server: &Server, doc: &str, query: &str, content: &[u8]) -> (StatusCode, Value) {
     let uri = format!("{doc}/content{query}");
     let request = request("PUT", &uri, Body::from(content.to_vec()));
     let (status, _, bytes) = raw(server, request).await;
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
-async fn download(server: &Router, uri: &str) -> Bytes {
+async fn download(server: &Server, uri: &str) -> Bytes {
     let (status, _, bytes) = raw(server, request("GET", uri, Body::empty())).await;
     assert_eq!(status, StatusCode::OK);
     bytes
@@ -99,7 +106,7 @@ fn files(root: &Path) -> Vec<std::path::PathBuf> {
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn uploads_add_versions_and_old_ones_can_be_restored(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
-    let server = server(&pool, dir.path());
+    let server = server(&pool, dir.path()).await;
     let doc = create(&server, json!({ "title": "contract" })).await;
 
     let (status, record) = upload(&server, &doc, "", b"first").await;
@@ -138,7 +145,7 @@ async fn uploads_add_versions_and_old_ones_can_be_restored(pool: PgPool) {
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn concurrent_uploads_each_get_their_own_version(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
-    let server = server(&pool, dir.path());
+    let server = server(&pool, dir.path()).await;
     let doc = create(&server, json!({ "title": "busy" })).await;
 
     let uploads = (0..8).map(|i| {
@@ -160,13 +167,13 @@ async fn concurrent_uploads_each_get_their_own_version(pool: PgPool) {
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn everything_survives_a_restart(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
-    let before = server(&pool, dir.path());
+    let before = server(&pool, dir.path()).await;
     let body = json!({ "title": "deed", "classification": "strictly_confidential" });
     let doc = create(&before, body).await;
     let (_, stored) = upload(&before, &doc, "", b"signed").await;
     drop(before);
 
-    let after = server(&pool, dir.path());
+    let after = server(&pool, dir.path()).await;
     let (status, loaded) = get(&after, &doc).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(loaded, stored);
@@ -188,7 +195,7 @@ async fn a_changed_operator_key_is_noticed(pool: PgPool) {
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn large_files_roundtrip(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
-    let server = server(&pool, dir.path());
+    let server = server(&pool, dir.path()).await;
     let content: Vec<u8> = (0..10 * MB + 7).map(|i| (i % 253) as u8).collect();
     for tier in ["internal", "confidential"] {
         let body = json!({ "title": "scan", "classification": tier });
@@ -204,9 +211,7 @@ async fn large_files_roundtrip(pool: PgPool) {
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn the_upload_limit_is_enforced_without_leaving_traces(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
-    let server = app(Arc::new(
-        state(&pool, dir.path()).max_upload_bytes(MB as u64),
-    ));
+    let server = common::serve(&pool, state(&pool, dir.path()).max_upload_bytes(MB as u64)).await;
     let doc = create(&server, json!({ "title": "huge" })).await;
 
     let (status, _) = upload(&server, &doc, "", &vec![0; MB]).await;
@@ -229,7 +234,7 @@ async fn the_upload_limit_is_enforced_without_leaving_traces(pool: PgPool) {
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn content_is_described_by_type_size_and_checksum(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
-    let server = server(&pool, dir.path());
+    let server = server(&pool, dir.path()).await;
     let doc = create(&server, json!({ "title": "typed" })).await;
     let uri = format!("{doc}/content");
 
@@ -269,7 +274,7 @@ async fn content_is_described_by_type_size_and_checksum(pool: PgPool) {
 async fn damaged_content_is_never_served_as_complete(pool: PgPool) {
     for tier in ["internal", "confidential"] {
         let dir = tempfile::tempdir().unwrap();
-        let server = server(&pool, dir.path());
+        let server = server(&pool, dir.path()).await;
         let body = json!({ "title": "bitrot", "classification": tier });
         let doc = create(&server, body).await;
         upload(&server, &doc, "", b"precious").await;
@@ -289,7 +294,7 @@ async fn damaged_content_is_never_served_as_complete(pool: PgPool) {
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn reclassification_covers_every_version(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
-    let server = server(&pool, dir.path());
+    let server = server(&pool, dir.path()).await;
     let doc = create(&server, json!({ "title": "plans" })).await;
     upload(&server, &doc, "", b"plaintext one").await;
     upload(&server, &doc, "", b"plaintext two").await;
@@ -319,7 +324,7 @@ async fn reclassification_covers_every_version(pool: PgPool) {
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn deletion_takes_versions_and_text_along(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
-    let server = server(&pool, dir.path());
+    let server = server(&pool, dir.path()).await;
     let doc = create(&server, json!({ "title": "obsolete" })).await;
     upload(&server, &doc, "", b"one").await;
     upload(&server, &doc, "", b"two").await;
@@ -348,7 +353,7 @@ async fn deletion_takes_versions_and_text_along(pool: PgPool) {
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn a_failing_medium_blocks_the_certificate_until_it_works_again(pool: PgPool) {
     let dir = tempfile::tempdir().unwrap();
-    let server = server(&pool, dir.path());
+    let server = server(&pool, dir.path()).await;
     let plan = json!([{ "retain_for_days": 0, "on_expiry": "auto_delete" }]);
     send(&server, "PUT", "/retention/plan", plan).await;
     let doc = create(&server, json!({ "title": "stubborn" })).await;
@@ -364,7 +369,7 @@ async fn a_failing_medium_blocks_the_certificate_until_it_works_again(pool: PgPo
     }
 
     // Same database, but the medium holding the blob is not attached.
-    let detached = app(Arc::new(AppState::new(pool.clone())));
+    let detached = common::serve(&pool, AppState::new(pool.clone())).await;
     let (_, outcome) = send(&detached, "POST", "/retention/sweep", Value::Null).await;
     assert_eq!(outcome["deleted"], json!([]));
     assert_eq!(get(&server, &doc).await.0, StatusCode::OK);

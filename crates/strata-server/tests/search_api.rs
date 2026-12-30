@@ -3,27 +3,36 @@
 //! documents (CAPTURE-08).
 //!
 //! These drive the real router in-process, exactly like the other API
-//! tests: placeholder-auth headers in, JSON out.
+//! tests: a signed-in caller, JSON in and out.
 
-use std::sync::Arc;
+mod common;
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use common::Server;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use strata_server::{AppState, app};
-use tower::ServiceExt;
+use strata_server::AppState;
 
-fn server(pool: PgPool) -> Router {
-    app(Arc::new(AppState::new(pool)))
+async fn server(pool: PgPool) -> Server {
+    for path in [
+        "/finance/invoices",
+        "/finance/reports",
+        "/hr",
+        "/strategy",
+        "/archive/2026",
+        "/inbox",
+    ] {
+        common::open_folder(&pool, path).await;
+    }
+    common::serve(&pool, AppState::new(pool.clone())).await
 }
 
 /// Send one request as `user` (with optional comma-separated groups) and
 /// return status code plus parsed JSON body.
 async fn send(
-    server: &Router,
+    server: &Server,
     method: &str,
     uri: &str,
     identity: Option<(&str, &str)>,
@@ -31,9 +40,9 @@ async fn send(
 ) -> (StatusCode, Value) {
     let mut request = Request::builder().method(method).uri(uri);
     if let Some((user, groups)) = identity {
-        request = request.header("x-strata-user", user);
+        request = request.header(common::USER, user);
         if !groups.is_empty() {
-            request = request.header("x-strata-groups", groups);
+            request = request.header(common::GROUPS, groups);
         }
     }
     let request = match body {
@@ -57,8 +66,15 @@ async fn send(
 
 /// Register a document from `body` and move it to `in_use`, so the baseline
 /// policy lets anyone view (and therefore find) it. Returns the record.
-async fn create_active_document(server: &Router, user: &str, body: Value) -> Value {
-    let (status, doc) = send(server, "POST", "/documents", Some((user, "")), Some(body)).await;
+async fn create_active_document(server: &Server, user: &str, body: Value) -> Value {
+    let (status, doc) = send(
+        server,
+        "POST",
+        "/documents",
+        Some((user, "")),
+        Some(common::filed(body)),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED);
     let id = doc["id"].as_str().unwrap();
     let (status, doc) = send(
@@ -86,7 +102,7 @@ fn hit_titles(response: &Value) -> Vec<&str> {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn full_text_search_covers_extracted_text_title_and_keywords(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let report = create_active_document(&server, "alice", json!({ "title": "Q3 Report" })).await;
     let report_id = report["id"].as_str().unwrap();
     create_active_document(
@@ -154,7 +170,7 @@ async fn full_text_search_covers_extracted_text_title_and_keywords(pool: PgPool)
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn full_text_hits_carry_a_snippet_of_the_matched_text(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let doc = create_active_document(&server, "alice", json!({ "title": "Handbook" })).await;
     let id = doc["id"].as_str().unwrap();
 
@@ -185,14 +201,16 @@ async fn full_text_hits_carry_a_snippet_of_the_matched_text(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn search_never_reveals_documents_the_caller_may_not_view(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     // A draft is visible only to its owner under the baseline policy.
     let (status, doc) = send(
         &server,
         "POST",
         "/documents",
         Some(("bob", "")),
-        Some(json!({ "title": "Secret acquisition plan", "keywords": ["confidential"] })),
+        Some(common::filed(
+            json!({ "title": "Secret acquisition plan", "keywords": ["confidential"] }),
+        )),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -235,7 +253,7 @@ async fn search_never_reveals_documents_the_caller_may_not_view(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn boolean_filters_combine_fields_operators_and_parentheses(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     create_active_document(
         &server,
         "alice",
@@ -308,7 +326,7 @@ async fn boolean_filters_combine_fields_operators_and_parentheses(pool: PgPool) 
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn malformed_filters_and_unknown_fields_are_rejected(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     create_active_document(&server, "alice", json!({ "title": "Anything" })).await;
 
     let (status, body) = send(
@@ -344,7 +362,7 @@ async fn malformed_filters_and_unknown_fields_are_rejected(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn folder_listing_walks_the_filing_tree_with_subtree_counts(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     for (title, folder) in [
         ("Invoice A", "/finance/invoices"),
         ("Invoice B", "/finance/invoices"),
@@ -359,7 +377,12 @@ async fn folder_listing_walks_the_filing_tree_with_subtree_counts(pool: PgPool) 
         .await;
     }
     // Unfiled documents appear in search but not in the folder tree.
-    create_active_document(&server, "alice", json!({ "title": "Loose note" })).await;
+    create_active_document(
+        &server,
+        "alice",
+        json!({ "title": "Loose note", "folder": null }),
+    )
+    .await;
 
     let (status, root) = send(&server, "GET", "/search/folders", Some(("bob", "")), None).await;
     assert_eq!(status, StatusCode::OK);
@@ -410,7 +433,7 @@ async fn folder_listing_walks_the_filing_tree_with_subtree_counts(pool: PgPool) 
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn folder_counts_exclude_documents_the_caller_may_not_view(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     create_active_document(
         &server,
         "alice",
@@ -436,7 +459,7 @@ async fn folder_counts_exclude_documents_the_caller_may_not_view(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn folder_paths_are_normalized_and_garbage_is_rejected(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let (status, doc) = send(
         &server,
         "POST",
@@ -461,7 +484,7 @@ async fn folder_paths_are_normalized_and_garbage_is_rejected(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn timeline_buckets_matches_by_registration_time(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let doc = create_active_document(&server, "alice", json!({ "title": "One" })).await;
     create_active_document(&server, "alice", json!({ "title": "Two" })).await;
     let created_at = doc["created_at"].as_str().unwrap();
@@ -503,7 +526,7 @@ async fn timeline_buckets_matches_by_registration_time(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn created_range_filters_search_results(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     create_active_document(&server, "alice", json!({ "title": "Fresh" })).await;
 
     let (_, found) = send(
@@ -531,7 +554,7 @@ async fn created_range_filters_search_results(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn every_hit_carries_a_stable_reference_that_resolves(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let doc = create_active_document(&server, "alice", json!({ "title": "Linked" })).await;
     let id = doc["id"].as_str().unwrap();
 
@@ -581,7 +604,7 @@ async fn every_hit_carries_a_stable_reference_that_resolves(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn malformed_references_are_bad_requests(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let (status, _) = send(
         &server,
         "GET",
@@ -607,7 +630,7 @@ async fn malformed_references_are_bad_requests(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn extracted_text_is_stored_per_document_and_permission_checked(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let doc = create_active_document(&server, "alice", json!({ "title": "Scan" })).await;
     let id = doc["id"].as_str().unwrap();
 
@@ -648,7 +671,7 @@ async fn extracted_text_is_stored_per_document_and_permission_checked(pool: PgPo
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn patch_updates_indexing_fields_and_search_sees_them_immediately(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let doc = create_active_document(&server, "alice", json!({ "title": "Untagged" })).await;
     let id = doc["id"].as_str().unwrap();
 
@@ -683,7 +706,7 @@ async fn patch_updates_indexing_fields_and_search_sees_them_immediately(pool: Pg
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn limit_caps_hits_while_total_reports_all_matches_newest_first(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     for title in ["First", "Second", "Third"] {
         create_active_document(
             &server,

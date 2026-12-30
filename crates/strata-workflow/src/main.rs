@@ -26,7 +26,25 @@ async fn main() -> anyhow::Result<()> {
     let pool = strata_db::connect(&database_url, SCHEMA, &MIGRATOR)
         .await
         .context("cannot open the database")?;
-    let app = app(Arc::new(AppState::new(pool)));
+    let server_url =
+        std::env::var("STRATA_SERVER_URL").unwrap_or_else(|_| "http://localhost:8080".into());
+    let state = AppState::new(pool, &server_url)?;
+
+    // The engine's own identity, for acting on documents. Checked now, so
+    // that a wrong token shows up at the start and not in the first flow.
+    if let Ok(token) = std::env::var("STRATA_WORKFLOW_TOKEN")
+        && !token.is_empty()
+    {
+        match state.own_identity(&token).await {
+            Ok(Some(identity)) => tracing::info!(user = identity.user, "known to the server"),
+            Ok(None) => anyhow::bail!(
+                "the core server does not accept STRATA_WORKFLOW_TOKEN; \
+                 both services need the same value"
+            ),
+            Err(error) => tracing::warn!(%error, "the core server cannot be reached yet"),
+        }
+    }
+    let app = app(Arc::new(state));
 
     let addr = std::env::var("STRATA_WORKFLOW_ADDR").unwrap_or_else(|_| "0.0.0.0:8081".into());
     let listener = tokio::net::TcpListener::bind(&addr).await?;

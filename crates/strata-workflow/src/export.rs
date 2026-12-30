@@ -23,7 +23,7 @@ use crate::AppState;
 use crate::error::ApiError;
 use crate::flow::{FlowDefinition, FlowId};
 use crate::flows;
-use crate::identity::Principal;
+use crate::identity::{Administrator, Principal};
 
 /// Marker naming the export format; importers reject anything else.
 pub const EXPORT_FORMAT: &str = "strata-flows";
@@ -101,11 +101,12 @@ pub async fn export_one(
 
 /// `POST /flows/import?on_conflict=fail|replace|skip` — import an envelope.
 ///
-/// Validation happens up front and the import applies all-or-nothing; a
+/// For administrators, because it can replace anybody's flows. Validation
+/// happens up front and the import applies all-or-nothing; a
 /// rejected import never leaves the engine partially updated.
 pub async fn import(
     State(state): State<Arc<AppState>>,
-    Principal(_actor): Principal,
+    _: Administrator,
     Query(options): Query<ImportOptions>,
     Json(envelope): Json<FlowExport>,
 ) -> Result<Json<ImportReport>, ApiError> {

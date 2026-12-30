@@ -28,6 +28,10 @@ SvelteKit frontend. See `docs/architecture.md` before making cross-layer changes
   released migrations are never edited, only added to.
 - Changes and their audit entry are written in one transaction. Blobs are write-once:
   write new blobs before the commit, remove old ones after it.
+- Every handler names who may call it through its extractor: `Principal` (signed in),
+  `Administrator`, or `Operator` (administrators and services). Access to documents is
+  decided in `access.rs` only; what a caller may not view is "not found".
+- Users and groups are referred to by name. Names never change and are never reused.
 - Types crossing a service boundary go in `strata-common`.
 - Workflow definitions must stay plain serializable data (JSON graphs) — the visual
   editor, textual view, and engine all consume the same structure.

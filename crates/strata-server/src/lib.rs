@@ -5,6 +5,11 @@
 //! app in-process.
 //!
 //! Implemented so far:
+//! - Built-in accounts, groups, sessions, and API tokens, single sign-on as
+//!   an option (ACCESS-11): `/setup`, `/auth/*`, `/users`, `/groups`,
+//!   `GET /directory`.
+//! - Folders with inherited access lists, overridable per document
+//!   (ACCESS-09): `/folders`, `PUT /documents/{id}/access`.
 //! - Document records with lifecycle status and transition history
 //!   (ACCESS-10), `POST /documents`, `GET /documents`, `GET /documents/{id}`,
 //!   `POST /documents/{id}/status`.
@@ -31,7 +36,8 @@
 //!   `GET /documents/{id}/versions`,
 //!   `GET /documents/{id}/versions/{version}/content`,
 //!   `POST /documents/{id}/versions/{version}/restore`.
-//! - Append-only audit trail (STORE-12): `GET /documents/{id}/audit`.
+//! - Append-only audit trail (STORE-12): `GET /documents/{id}/audit`,
+//!   and `GET /audit` for administrators.
 //! - Classification-driven storage placement and encryption (STORE-04 ×
 //!   CAPTURE-10): every document carries a confidentiality tier; content
 //!   upload derives backend and at-rest encryption from it, and
@@ -46,6 +52,8 @@
 //!   timeline histograms (`GET /search/timeline`), and stable
 //!   `strata:doc:<uuid>` reference resolution (`GET /refs/{reference}`).
 
+mod access;
+mod accounts;
 mod audit;
 mod content;
 mod crypto;
@@ -53,15 +61,22 @@ mod documents;
 mod dossiers;
 mod error;
 mod events;
+mod folders;
 mod identity;
+mod login;
+mod password;
 mod placement;
 mod policy;
 mod retention;
 mod search;
+mod sso;
 
+pub use accounts::reset_password;
 pub use crypto::OperatorKey;
 pub use error::ApiError;
+pub use identity::WORKFLOW_USER;
 pub use placement::StorageBackend;
+pub use sso::SsoConfig;
 
 use std::sync::Arc;
 
@@ -69,8 +84,9 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
-    routing::{delete, get, post, put},
+    routing::{delete, get, patch, post, put},
 };
+use jiff::SignedDuration;
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;
 use strata_common::{Health, HealthStatus};
@@ -84,6 +100,9 @@ pub static MIGRATOR: Migrator = sqlx::migrate!();
 
 /// Upload limit unless configured otherwise: 1 GiB.
 pub const DEFAULT_MAX_UPLOAD_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Matches the compose stack.
+pub const DEFAULT_PUBLIC_URL: &str = "http://localhost:8000";
 
 /// Limit for extracted text, which arrives as one JSON value.
 const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
@@ -99,6 +118,11 @@ pub struct AppState {
     /// organization, configured at startup.
     operator_key: OperatorKey,
     max_upload_bytes: u64,
+    /// Where users reach Strata, without a trailing slash.
+    public_url: String,
+    sso: Option<SsoConfig>,
+    /// Allows creating the first administrator; new at every start.
+    setup_code: String,
 }
 
 impl AppState {
@@ -118,12 +142,65 @@ impl AppState {
             backends,
             operator_key,
             max_upload_bytes: DEFAULT_MAX_UPLOAD_BYTES,
+            public_url: DEFAULT_PUBLIC_URL.into(),
+            sso: None,
+            setup_code: identity::random_secret()[..32].to_owned(),
         }
     }
 
     pub fn max_upload_bytes(mut self, limit: u64) -> Self {
         self.max_upload_bytes = limit;
         self
+    }
+
+    /// The address users open in their browser.
+    pub fn public_url(mut self, url: &str) -> Self {
+        self.public_url = url.trim_end_matches('/').to_owned();
+        self
+    }
+
+    /// Offer single sign-on.
+    pub fn sso(mut self, config: SsoConfig) -> Self {
+        self.sso = Some(config);
+        self
+    }
+
+    /// The code `POST /setup` asks for, while there is no administrator.
+    pub async fn pending_setup_code(&self) -> Result<Option<&str>, ApiError> {
+        let mut conn = self.pool.acquire().await?;
+        let done = accounts::administrator_exists(&mut conn).await?;
+        Ok((!done).then_some(self.setup_code.as_str()))
+    }
+
+    /// Accept `token` from the workflow engine, and no earlier one.
+    pub async fn set_workflow_token(&self, token: Option<&str>) -> Result<(), ApiError> {
+        let mut tx = self.pool.begin().await?;
+        identity::replace_service_token(&mut tx, WORKFLOW_USER, token).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    /// A `Set-Cookie` value. Scripts cannot read the cookie, and other sites
+    /// cannot send it along with changes.
+    fn cookie(&self, name: &str, value: &str, lifetime: SignedDuration) -> String {
+        let secure = if self.public_url.starts_with("https://") {
+            "; Secure"
+        } else {
+            ""
+        };
+        let seconds = lifetime.as_secs();
+        format!("{name}={value}; Path=/; Max-Age={seconds}; HttpOnly; SameSite=Lax{secure}")
+    }
+
+    /// The configured issuer, for linking an account to `subject` there.
+    fn issuer_for(&self, subject: Option<&str>) -> Result<Option<&str>, ApiError> {
+        match (subject, &self.sso) {
+            (None, _) => Ok(None),
+            (Some(_), Some(sso)) => Ok(Some(&sso.issuer)),
+            (Some(_), None) => Err(ApiError::Invalid(
+                "sso_subject needs single sign-on to be configured".into(),
+            )),
+        }
     }
 
     /// Whether the operator key is the one this installation started with.
@@ -158,6 +235,37 @@ async fn uninterrupted<T: Send + 'static>(
 pub fn app(state: std::sync::Arc<AppState>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/setup", post(login::setup))
+        .route("/auth/options", get(login::options))
+        .route("/auth/login", post(login::login))
+        .route("/auth/logout", post(login::logout))
+        .route("/auth/me", get(login::me))
+        .route("/auth/password", post(login::change_password))
+        .route("/auth/tokens", get(login::tokens).post(login::create_token))
+        .route("/auth/tokens/{id}", delete(login::revoke_token))
+        .route("/auth/sso", get(sso::start))
+        .route("/auth/sso/callback", get(sso::finish))
+        .route("/directory", get(accounts::directory))
+        .route("/users", get(accounts::users).post(accounts::create_user))
+        .route("/users/{name}", patch(accounts::update_user))
+        .route(
+            "/groups",
+            get(accounts::groups).post(accounts::create_group),
+        )
+        .route("/groups/{name}", delete(accounts::delete_group))
+        .route(
+            "/groups/{name}/members/{user}",
+            put(accounts::add_member).delete(accounts::remove_member),
+        )
+        .route("/folders", get(folders::list).post(folders::create))
+        .route(
+            "/folders/{id}",
+            get(folders::show)
+                .patch(folders::relocate)
+                .delete(folders::delete),
+        )
+        .route("/folders/{id}/access", put(folders::set_access))
+        .route("/audit", get(audit::list_all))
         .route("/documents", post(documents::create).get(documents::list))
         .route(
             "/documents/{id}",
@@ -185,6 +293,8 @@ pub fn app(state: std::sync::Arc<AppState>) -> Router {
             "/documents/{id}/versions/{version}/restore",
             post(content::restore),
         )
+        .route("/documents/{id}/access", put(documents::set_access))
+        .route("/documents/{id}/owner", put(documents::set_owner))
         .route("/documents/{id}/audit", get(audit::list))
         .route("/documents/{id}/classification", put(placement::reclassify))
         .route("/documents/{id}/retention", put(retention::set_deadline))
