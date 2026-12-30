@@ -17,6 +17,9 @@
 //!   envelope (see `docs/flow-export-format.md`): `GET /flows/export`,
 //!   `GET /flows/{id}/export`, `POST /flows/import?on_conflict=`.
 //!
+//! Callers are identified by the core server (ACCESS-11). Every signed-in
+//! user may use flows; permissions per flow come with WORKFLOW-03.
+//!
 //! Step nodes do not yet call the core server — that action executor lands
 //! with WORKFLOW-08 behind the same trace format.
 
@@ -43,7 +46,7 @@ use axum::{
 };
 use sqlx::PgPool;
 use sqlx::migrate::Migrator;
-use strata_common::{Health, HealthStatus};
+use strata_common::{Health, HealthStatus, Identity};
 
 pub const SERVICE: &str = "strata-workflow";
 
@@ -56,11 +59,22 @@ pub static MIGRATOR: Migrator = sqlx::migrate!();
 /// database.
 pub struct AppState {
     pool: PgPool,
+    server: identity::Server,
 }
 
 impl AppState {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    /// `server_url` is where the engine reaches the core server.
+    pub fn new(pool: PgPool, server_url: &str) -> Result<Self, reqwest::Error> {
+        Ok(Self {
+            pool,
+            server: identity::Server::new(server_url)?,
+        })
+    }
+
+    /// Who the engine is to the core server with this token, or `None` if
+    /// the server does not accept it.
+    pub async fn own_identity(&self, token: &str) -> Result<Option<Identity>, reqwest::Error> {
+        self.server.identify_token(token).await
     }
 }
 

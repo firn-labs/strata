@@ -20,13 +20,15 @@ use sqlx::postgres::PgRow;
 use sqlx::types::Json as Jsonb;
 use sqlx::{PgConnection, Row};
 use strata_common::{
-    Actor, BlobPlacement, ClassificationChange, Confidentiality, DocumentAction, DocumentId,
-    DocumentStatus, RetentionDeadline, RetentionPlan, RetentionSource, StatusChange, StatusPolicy,
+    AccessLevel, AccessList, Actor, BlobPlacement, ClassificationChange, Confidentiality,
+    DocumentAction, DocumentId, DocumentStatus, RetentionDeadline, RetentionPlan, RetentionSource,
+    StatusChange, Trustee,
 };
 use strata_db::parse_enum;
 
+use crate::access::{self, Access};
 use crate::error::ApiError;
-use crate::identity::Principal;
+use crate::identity::{Administrator, Caller, Principal};
 use crate::{AppState, audit, events, policy};
 
 /// A managed document, as stored and as returned by the API.
@@ -47,9 +49,11 @@ pub struct DocumentRecord {
     /// Free key-value metadata — filterable via `meta.<key>:` (SEARCH-02).
     pub metadata: BTreeMap<String, String>,
     /// Position in the filing structure, as a normalized `/a/b/c` path
-    /// (SEARCH-03). Purely a navigation aid: identity stays the ID, and
+    /// (SEARCH-03). Decides who has access; identity stays the ID, and
     /// refiling never invalidates references (SEARCH-04).
     pub folder: Option<String>,
+    /// Who has access, if this document deviates from its folder (ACCESS-09).
+    pub access: Option<AccessList>,
     pub status: DocumentStatus,
     /// Confidentiality tier (STORE-04 × CAPTURE-10) — what storage placement
     /// and at-rest encryption are derived from.
@@ -112,6 +116,9 @@ pub(crate) fn from_row(row: PgRow) -> Result<DocumentRecord, sqlx::Error> {
         keywords: row.try_get("keywords")?,
         metadata: row.try_get::<Jsonb<_>, _>("metadata")?.0,
         folder: row.try_get("folder")?,
+        access: row
+            .try_get::<Option<Jsonb<_>>, _>("access")?
+            .map(|Jsonb(list)| list),
         status: parse_enum(row.try_get("status")?)?,
         classification: parse_enum(row.try_get("classification")?)?,
         version,
@@ -124,29 +131,6 @@ pub(crate) fn from_row(row: PgRow) -> Result<DocumentRecord, sqlx::Error> {
         history: row.try_get::<Jsonb<_>, _>("history")?.0,
         classification_history: row.try_get::<Jsonb<_>, _>("classification_history")?.0,
     })
-}
-
-/// Check `action` against `policy`, treating a denied `View` as "not found"
-/// so the API never confirms the existence of documents the caller may not
-/// see.
-pub(crate) fn authorize(
-    policy: &StatusPolicy,
-    record: &DocumentRecord,
-    action: DocumentAction,
-    actor: &Actor,
-) -> Result<(), ApiError> {
-    let is_owner = record.owner == actor.user;
-
-    if !policy.allows(record.status, DocumentAction::View, actor, is_owner) {
-        return Err(ApiError::DocumentNotFound(record.id));
-    }
-    if !policy.allows(record.status, action, actor, is_owner) {
-        return Err(ApiError::Forbidden {
-            action,
-            status: record.status,
-        });
-    }
-    Ok(())
 }
 
 /// Load a document the caller may perform `action` on.
@@ -162,7 +146,9 @@ pub(crate) async fn load_authorized(
         .fetch_optional(&mut *conn)
         .await?
         .ok_or(ApiError::DocumentNotFound(id))?;
-    authorize(&policy::current(conn).await?, &record, action, actor)?;
+    Access::at(conn, actor, record.folder.as_deref())
+        .await?
+        .authorize(&record, action)?;
     Ok(record)
 }
 
@@ -194,7 +180,9 @@ pub(crate) async fn lock_authorized(
     actor: &Actor,
 ) -> Result<DocumentRecord, ApiError> {
     let record = load_locked(&mut *conn, id).await?;
-    authorize(&policy::current(conn).await?, &record, action, actor)?;
+    Access::at(conn, actor, record.folder.as_deref())
+        .await?
+        .authorize(&record, action)?;
     Ok(record)
 }
 
@@ -204,7 +192,7 @@ pub(crate) async fn save(conn: &mut PgConnection, record: &DocumentRecord) -> Re
     sqlx::query(
         "UPDATE documents SET title = $2, doc_type = $3, team = $4, keywords = $5, metadata = $6,
              folder = $7, status = $8, classification = $9, retention = $10, updated_at = $11,
-             history = $12, classification_history = $13
+             history = $12, classification_history = $13, access = $14, owner = $15
          WHERE id = $1",
     )
     .bind(record.id.0)
@@ -220,9 +208,22 @@ pub(crate) async fn save(conn: &mut PgConnection, record: &DocumentRecord) -> Re
     .bind(record.updated_at.to_sqlx())
     .bind(Jsonb(&record.history))
     .bind(Jsonb(&record.classification_history))
+    .bind(record.access.as_ref().map(Jsonb))
+    .bind(&record.owner)
     .execute(conn)
-    .await?;
+    .await
+    .map_err(|error| folder_gone(error, record))?;
     Ok(())
+}
+
+/// The folder was there when we checked, but was renamed or deleted since.
+fn folder_gone(error: sqlx::Error, record: &DocumentRecord) -> ApiError {
+    match (error.as_database_error(), &record.folder) {
+        (Some(e), Some(folder)) if e.is_foreign_key_violation() => {
+            ApiError::FolderNotFound(folder.clone())
+        }
+        _ => error.into(),
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -261,12 +262,19 @@ pub(crate) fn normalize_folder(raw: &str) -> Result<String, ApiError> {
 }
 
 /// `POST /documents` — register a document; it starts life as a draft.
+/// Naming a folder requires `edit` there.
 pub async fn create(
     State(state): State<Arc<AppState>>,
     Principal(actor): Principal,
     Json(body): Json<CreateDocument>,
 ) -> Result<(StatusCode, Json<DocumentRecord>), ApiError> {
     let folder = body.folder.as_deref().map(normalize_folder).transpose()?;
+    let mut tx = state.pool.begin().await?;
+    if let Some(folder) = &folder {
+        Access::at(&mut tx, &actor, Some(folder))
+            .await?
+            .authorize_filing(folder)?;
+    }
 
     let now = strata_db::now();
     let record = DocumentRecord {
@@ -278,6 +286,7 @@ pub async fn create(
         keywords: body.keywords,
         metadata: body.metadata,
         folder,
+        access: None,
         status: DocumentStatus::Draft,
         classification: body.classification.unwrap_or(Confidentiality::Internal),
         version: None,
@@ -289,7 +298,6 @@ pub async fn create(
         classification_history: Vec::new(),
     };
 
-    let mut tx = state.pool.begin().await?;
     sqlx::query(
         "INSERT INTO documents (id, title, owner, doc_type, team, keywords, metadata, folder,
              status, classification, created_at, updated_at, history, classification_history)
@@ -307,7 +315,8 @@ pub async fn create(
     .bind(record.classification.to_string())
     .bind(now.to_sqlx())
     .execute(&mut *tx)
-    .await?;
+    .await
+    .map_err(|error| folder_gone(error, &record))?;
     let details = json!({ "title": record.title, "classification": record.classification });
     let subject = Some(record.id.0);
     audit::record(&mut tx, &record.owner, "document.created", subject, details).await?;
@@ -324,7 +333,9 @@ pub struct UpdateDocument {
     pub keywords: Option<Vec<String>>,
     pub metadata: Option<BTreeMap<String, String>>,
     /// New filing position; refiling never changes the document's ID or
-    /// reference (SEARCH-04). Clearing a folder is not supported yet.
+    /// reference (SEARCH-04). Requires `move` on the document and `edit` in
+    /// the new folder, whose access rules then apply. Clearing a folder is
+    /// not supported yet.
     pub folder: Option<String>,
 }
 
@@ -360,8 +371,18 @@ pub async fn update(
     if let Some(metadata) = body.metadata {
         record.metadata = metadata;
     }
-    if let Some(folder) = folder {
+    if let Some(folder) = folder
+        && record.folder.as_ref() != Some(&folder)
+    {
+        Access::at(&mut tx, &actor, record.folder.as_deref())
+            .await?
+            .authorize(&record, DocumentAction::Move)?;
+        Access::at(&mut tx, &actor, Some(&folder))
+            .await?
+            .authorize_filing(&folder)?;
         record.folder = Some(folder);
+        // Rights granted for the old place do not travel along.
+        record.access = None;
     }
     record.updated_at = strata_db::now();
 
@@ -390,6 +411,7 @@ fn changed_fields(before: &DocumentRecord, after: &DocumentRecord) -> serde_json
             ("keywords", json!(record.keywords)),
             ("metadata", json!(record.metadata)),
             ("folder", json!(record.folder)),
+            ("access", json!(record.access)),
         ]
     };
     fields(before)
@@ -398,6 +420,72 @@ fn changed_fields(before: &DocumentRecord, after: &DocumentRecord) -> serde_json
         .filter(|((_, old), (_, new))| old != new)
         .map(|((name, old), (_, new))| (name.to_owned(), json!({ "from": old, "to": new })))
         .collect()
+}
+
+/// `PUT /documents/{id}/access` — give the document an access list of its
+/// own, or `null` to go by its folder again.
+///
+/// For those who manage the document's place (for an unfiled document: its
+/// owner), and for administrators.
+pub async fn set_access(
+    State(state): State<Arc<AppState>>,
+    caller: Caller,
+    Path(id): Path<DocumentId>,
+    Json(list): Json<Option<AccessList>>,
+) -> Result<Json<Option<AccessList>>, ApiError> {
+    let administrator = caller.identity.administrator;
+    let actor = caller.identity.into_actor();
+    let mut tx = state.pool.begin().await?;
+    let mut record = load_locked(&mut tx, id).await?;
+    if !administrator {
+        let access = Access::at(&mut tx, &actor, record.folder.as_deref()).await?;
+        access.authorize(&record, DocumentAction::View)?;
+        if access.document_level(&record) != Some(AccessLevel::Manage) {
+            return Err(ApiError::NotAllowed(
+                "only those who manage this document can set who has access",
+            ));
+        }
+    }
+    if let Some(list) = &list {
+        access::check_list(&mut tx, list).await?;
+    }
+    let previous = std::mem::replace(&mut record.access, list);
+    record.updated_at = strata_db::now();
+    save(&mut tx, &record).await?;
+    let details = json!({ "from": previous, "to": record.access });
+    let action = "document.access_set";
+    audit::record(&mut tx, &actor.user, action, Some(id.0), details).await?;
+    tx.commit().await?;
+    Ok(Json(record.access))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetOwner {
+    pub owner: String,
+}
+
+/// `PUT /documents/{id}/owner` — hand a document to somebody else. For
+/// administrators, so that the drafts of people who left are not lost.
+/// Answers without the record: administrators need not have access to it.
+pub async fn set_owner(
+    State(state): State<Arc<AppState>>,
+    Administrator(actor): Administrator,
+    Path(id): Path<DocumentId>,
+    Json(body): Json<SetOwner>,
+) -> Result<StatusCode, ApiError> {
+    let mut tx = state.pool.begin().await?;
+    let mut record = load_locked(&mut tx, id).await?;
+    let owner = Trustee::User(body.owner.clone());
+    access::check_trustees(&mut tx, vec![&owner]).await?;
+    let previous = std::mem::replace(&mut record.owner, body.owner);
+    record.updated_at = strata_db::now();
+    save(&mut tx, &record).await?;
+    let details = json!({ "from": previous, "to": record.owner });
+    let action = "document.owner_set";
+    audit::record(&mut tx, &actor.user, action, Some(id.0), details).await?;
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Debug, Deserialize)]
@@ -416,7 +504,7 @@ pub async fn list(
     Query(query): Query<ListQuery>,
 ) -> Result<Json<Vec<DocumentRecord>>, ApiError> {
     let mut conn = state.pool.acquire().await?;
-    let policy: StatusPolicy = policy::current(&mut conn).await?;
+    let access = Access::everywhere(&mut conn, &actor).await?;
     let mut records = sqlx::query(select_documents!(
         "WHERE $1::text IS NULL OR d.status = $1 ORDER BY d.created_at, d.id"
     ))
@@ -424,10 +512,7 @@ pub async fn list(
     .try_map(from_row)
     .fetch_all(&mut *conn)
     .await?;
-    records.retain(|record| {
-        let is_owner = record.owner == actor.user;
-        policy.allows(record.status, DocumentAction::View, &actor, is_owner)
-    });
+    records.retain(|record| access.allows(record, DocumentAction::View));
 
     Ok(Json(records))
 }

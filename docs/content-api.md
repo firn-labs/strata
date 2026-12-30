@@ -33,7 +33,7 @@ their old and new values.
 
 `GET /documents/{id}/audit?after=<seq>&limit=<n>` lists who did what, oldest
 first, up to 1000 entries at a time. It requires `view_audit`, which the shipped
-policy grants to the owner.
+policy grants to the owner and the managers of the folder.
 
 | Classification | Changes | Content downloads | Viewing the record or its text |
 | --- | --- | --- | --- |
@@ -41,8 +41,9 @@ policy grants to the owner.
 | `internal` | recorded | recorded | – |
 | `confidential` and above | recorded | recorded | recorded |
 
-Changes to policies, the retention plan, and dossiers are recorded as well. They
-have no endpoint yet, because reading them needs administrators (ACCESS-09).
+Sign-ins and changes to accounts, folders, access lists, policies, the retention
+plan, and dossiers are recorded as well. Administrators read the whole trail at
+`GET /audit`.
 
 Appearing in a list or a search result is not recorded.
 

@@ -7,18 +7,19 @@
 //! metadata. The external backend is deliberately listed first: placement
 //! must be driven by policy, not by configuration order alone.
 
+mod common;
+
 use std::sync::Arc;
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use common::Server;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use strata_common::BackendLocation;
-use strata_server::{AppState, OperatorKey, StorageBackend, app};
+use strata_server::{AppState, OperatorKey, StorageBackend};
 use strata_storage::MemoryProvider;
-use tower::ServiceExt;
 
 const CONTENT: &[u8] = b"quarterly numbers, not yet public";
 
@@ -29,7 +30,7 @@ struct Backends {
 
 /// A server with an external backend listed *before* an internal one, plus
 /// handles to both for raw-byte inspection.
-fn server(pool: PgPool) -> (Router, Backends) {
+async fn server(pool: PgPool) -> (Server, Backends) {
     let internal = Arc::new(MemoryProvider::new());
     let external = Arc::new(MemoryProvider::new());
     let backends = vec![
@@ -44,28 +45,28 @@ fn server(pool: PgPool) -> (Router, Backends) {
             provider: internal.clone(),
         },
     ];
-    let state = AppState::with_storage(pool, backends, OperatorKey::generate());
-    (app(Arc::new(state)), Backends { internal, external })
+    let state = AppState::with_storage(pool.clone(), backends, OperatorKey::generate());
+    (
+        common::serve(&pool, state).await,
+        Backends { internal, external },
+    )
 }
 
 /// A server whose only backend is external — the configuration in which
 /// strictly confidential content has nowhere to go.
-fn external_only_server(pool: PgPool) -> Router {
+async fn external_only_server(pool: PgPool) -> Server {
     let backends = vec![StorageBackend {
         name: "cloud".into(),
         location: BackendLocation::External,
         provider: Arc::new(MemoryProvider::new()),
     }];
-    app(Arc::new(AppState::with_storage(
-        pool,
-        backends,
-        OperatorKey::generate(),
-    )))
+    let state = AppState::with_storage(pool.clone(), backends, OperatorKey::generate());
+    common::serve(&pool, state).await
 }
 
 /// Send one JSON request as `user` and return status code plus parsed body.
 async fn send(
-    server: &Router,
+    server: &Server,
     method: &str,
     uri: &str,
     user: &str,
@@ -74,7 +75,7 @@ async fn send(
     let request = Request::builder()
         .method(method)
         .uri(uri)
-        .header("x-strata-user", user);
+        .header(common::USER, user);
     let request = match body {
         Some(json) => request
             .header("content-type", "application/json")
@@ -94,18 +95,25 @@ async fn send(
     (status, value)
 }
 
-async fn create_document(server: &Router, user: &str, body: Value) -> String {
-    let (status, doc) = send(server, "POST", "/documents", user, Some(body)).await;
+async fn create_document(server: &Server, user: &str, body: Value) -> String {
+    let (status, doc) = send(
+        server,
+        "POST",
+        "/documents",
+        user,
+        Some(common::filed(body)),
+    )
+    .await;
     assert_eq!(status, StatusCode::CREATED, "{doc}");
     doc["id"].as_str().unwrap().to_owned()
 }
 
 /// `PUT /documents/{id}/content` with a raw body.
-async fn upload(server: &Router, user: &str, id: &str, content: &[u8]) -> (StatusCode, Value) {
+async fn upload(server: &Server, user: &str, id: &str, content: &[u8]) -> (StatusCode, Value) {
     let request = Request::builder()
         .method("PUT")
         .uri(format!("/documents/{id}/content"))
-        .header("x-strata-user", user)
+        .header(common::USER, user)
         .body(Body::from(content.to_vec()))
         .unwrap();
     let response = server.clone().oneshot(request).await.unwrap();
@@ -120,11 +128,11 @@ async fn upload(server: &Router, user: &str, id: &str, content: &[u8]) -> (Statu
 }
 
 /// `GET /documents/{id}/content`, returning the raw response body.
-async fn download(server: &Router, user: &str, id: &str) -> (StatusCode, Vec<u8>) {
+async fn download(server: &Server, user: &str, id: &str) -> (StatusCode, Vec<u8>) {
     let request = Request::builder()
         .method("GET")
         .uri(format!("/documents/{id}/content"))
-        .header("x-strata-user", user)
+        .header(common::USER, user)
         .body(Body::empty())
         .unwrap();
     let response = server.clone().oneshot(request).await.unwrap();
@@ -143,14 +151,14 @@ fn raw_blob(provider: &MemoryProvider) -> Option<Vec<u8>> {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn documents_default_to_internal_and_accept_an_explicit_tier(pool: PgPool) {
-    let (server, _) = server(pool);
+    let (server, _) = server(pool).await;
 
     let (status, doc) = send(
         &server,
         "POST",
         "/documents",
         "alice",
-        Some(json!({ "title": "memo" })),
+        Some(common::filed(json!({ "title": "memo" }))),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
@@ -172,7 +180,7 @@ async fn documents_default_to_internal_and_accept_an_explicit_tier(pool: PgPool)
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn content_reaching_external_infrastructure_is_encrypted_at_rest(pool: PgPool) {
-    let (server, backends) = server(pool);
+    let (server, backends) = server(pool).await;
     let id = create_document(&server, "alice", json!({ "title": "report" })).await;
 
     let (status, doc) = upload(&server, "alice", &id, CONTENT).await;
@@ -199,7 +207,7 @@ async fn content_reaching_external_infrastructure_is_encrypted_at_rest(pool: PgP
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn strictly_confidential_content_never_reaches_external_backends(pool: PgPool) {
-    let (server, backends) = server(pool);
+    let (server, backends) = server(pool).await;
     let id = create_document(
         &server,
         "alice",
@@ -227,7 +235,7 @@ async fn strictly_confidential_content_never_reaches_external_backends(pool: PgP
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn public_content_may_rest_in_plaintext_on_internal_media(pool: PgPool) {
-    let (server, backends) = server(pool);
+    let (server, backends) = server(pool).await;
     let id = create_document(
         &server,
         "alice",
@@ -260,7 +268,7 @@ async fn public_content_may_rest_in_plaintext_on_internal_media(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn upload_is_refused_when_no_backend_may_hold_the_tier(pool: PgPool) {
-    let server = external_only_server(pool);
+    let server = external_only_server(pool).await;
     let id = create_document(
         &server,
         "alice",
@@ -284,7 +292,7 @@ async fn upload_is_refused_when_no_backend_may_hold_the_tier(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn reclassification_moves_a_blob_the_new_tier_forbids(pool: PgPool) {
-    let (server, backends) = server(pool);
+    let (server, backends) = server(pool).await;
     let id = create_document(&server, "alice", json!({ "title": "draft deal" })).await;
 
     let (status, doc) = upload(&server, "alice", &id, CONTENT).await;
@@ -325,7 +333,7 @@ async fn reclassification_moves_a_blob_the_new_tier_forbids(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn reclassification_is_refused_entirely_when_content_cannot_move(pool: PgPool) {
-    let server = external_only_server(pool);
+    let server = external_only_server(pool).await;
     let id = create_document(&server, "alice", json!({ "title": "notes" })).await;
 
     let (status, _) = upload(&server, "alice", &id, CONTENT).await;
@@ -352,7 +360,7 @@ async fn reclassification_is_refused_entirely_when_content_cannot_move(pool: PgP
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn only_permitted_actors_reclassify(pool: PgPool) {
-    let (server, _) = server(pool);
+    let (server, _) = server(pool).await;
     let id = create_document(&server, "alice", json!({ "title": "memo" })).await;
 
     // In use: anyone may view, only the owner classifies (baseline policy).
@@ -390,7 +398,7 @@ async fn only_permitted_actors_reclassify(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn reclassifying_to_the_same_tier_changes_nothing(pool: PgPool) {
-    let (server, _) = server(pool);
+    let (server, _) = server(pool).await;
     let id = create_document(&server, "alice", json!({ "title": "memo" })).await;
 
     let (status, doc) = send(
@@ -407,7 +415,7 @@ async fn reclassifying_to_the_same_tier_changes_nothing(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn placement_policy_is_administered_via_the_api(pool: PgPool) {
-    let (server, _) = server(pool);
+    let (server, _) = server(pool).await;
 
     let (status, policy) = send(&server, "GET", "/policy/placement", "admin", None).await;
     assert_eq!(status, StatusCode::OK);
@@ -438,7 +446,7 @@ async fn placement_policy_is_administered_via_the_api(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn destroying_a_document_destroys_its_blob(pool: PgPool) {
-    let (server, backends) = server(pool);
+    let (server, backends) = server(pool).await;
     let id = create_document(&server, "alice", json!({ "title": "old contract" })).await;
 
     let (status, _) = upload(&server, "alice", &id, CONTENT).await;
@@ -475,7 +483,7 @@ async fn destroying_a_document_destroys_its_blob(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn retention_sweep_destroys_blobs_of_auto_deleted_documents(pool: PgPool) {
-    let (server, backends) = server(pool);
+    let (server, backends) = server(pool).await;
 
     // Invoices auto-delete immediately on expiry.
     let (status, _) = send(
@@ -511,7 +519,7 @@ async fn retention_sweep_destroys_blobs_of_auto_deleted_documents(pool: PgPool) 
         assert_eq!(status, StatusCode::OK);
     }
 
-    let (status, outcome) = send(&server, "POST", "/retention/sweep", "engine", None).await;
+    let (status, outcome) = send(&server, "POST", "/retention/sweep", "admin", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(outcome["deleted"].as_array().unwrap().len(), 1, "{outcome}");
 

@@ -1,30 +1,35 @@
 //! End-to-end tests for the audit trail (STORE-12).
 
+mod common;
+
 use std::sync::Arc;
 
-use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use common::Server;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use strata_common::BackendLocation;
-use strata_server::{AppState, OperatorKey, StorageBackend, app};
+use strata_server::{AppState, OperatorKey, StorageBackend};
 use strata_storage::MemoryProvider;
-use tower::ServiceExt;
 
-fn server(pool: PgPool) -> Router {
+async fn server(pool: PgPool) -> Server {
     let backend = StorageBackend {
         name: "memory".into(),
         location: BackendLocation::Internal,
         provider: Arc::new(MemoryProvider::new()),
     };
     let key = OperatorKey::generate();
-    app(Arc::new(AppState::with_storage(pool, vec![backend], key)))
+    common::serve(
+        &pool,
+        AppState::with_storage(pool.clone(), vec![backend], key),
+    )
+    .await
 }
 
 async fn send(
-    server: &Router,
+    server: &Server,
     method: &str,
     uri: &str,
     user: &str,
@@ -33,7 +38,7 @@ async fn send(
     let request = Request::builder()
         .method(method)
         .uri(uri)
-        .header("x-strata-user", user)
+        .header(common::USER, user)
         .header("content-type", "application/json")
         .body(Body::from(body.to_string()))
         .unwrap();
@@ -43,14 +48,14 @@ async fn send(
     (status, serde_json::from_slice(&bytes).unwrap_or_default())
 }
 
-async fn create(server: &Router, classification: &str) -> String {
-    let body = json!({ "title": "file", "classification": classification });
+async fn create(server: &Server, classification: &str) -> String {
+    let body = common::filed(json!({ "title": "file", "classification": classification }));
     let (status, doc) = send(server, "POST", "/documents", "alice", body).await;
     assert_eq!(status, StatusCode::CREATED);
     format!("/documents/{}", doc["id"].as_str().unwrap())
 }
 
-async fn trail(server: &Router, doc: &str) -> Vec<Value> {
+async fn trail(server: &Server, doc: &str) -> Vec<Value> {
     let uri = format!("{doc}/audit");
     let (status, entries) = send(server, "GET", &uri, "alice", Value::Null).await;
     assert_eq!(status, StatusCode::OK, "{entries}");
@@ -66,7 +71,7 @@ fn actions(entries: &[Value]) -> Vec<&str> {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn changes_are_recorded_with_who_and_what(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let doc = create(&server, "internal").await;
     let content = format!("{doc}/content");
     send(&server, "PUT", &content, "alice", json!("v1")).await;
@@ -100,7 +105,7 @@ async fn changes_are_recorded_with_who_and_what(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn how_much_reading_is_recorded_follows_the_classification(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     for (tier, expected) in [
         ("public", &[][..]),
         ("internal", &["content.read"]),
@@ -123,7 +128,7 @@ async fn how_much_reading_is_recorded_follows_the_classification(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn only_the_owner_reads_the_trail_by_default(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let doc = create(&server, "internal").await;
     let status = format!("{doc}/status");
     send(&server, "POST", &status, "alice", json!({ "to": "in_use" })).await;
@@ -134,9 +139,9 @@ async fn only_the_owner_reads_the_trail_by_default(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn policy_and_access_changes_are_recorded(pool: PgPool) {
-    let server = server(pool.clone());
-    let (_, policy) = send(&server, "GET", "/policy/status", "root", Value::Null).await;
-    send(&server, "PUT", "/policy/status", "root", policy).await;
+    let server = server(pool.clone()).await;
+    let (_, policy) = send(&server, "GET", "/policy/status", "admin", Value::Null).await;
+    send(&server, "PUT", "/policy/status", "admin", policy).await;
     let (_, dossier) = send(
         &server,
         "POST",
@@ -162,7 +167,7 @@ async fn policy_and_access_changes_are_recorded(pool: PgPool) {
     assert_eq!(
         logged,
         [
-            ("root", "setting.replaced"),
+            ("admin", "setting.replaced"),
             ("alice", "dossier.created"),
             ("alice", "dossier.acl_replaced")
         ]
@@ -171,7 +176,7 @@ async fn policy_and_access_changes_are_recorded(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn evidence_cannot_be_altered(pool: PgPool) {
-    let server = server(pool.clone());
+    let server = server(pool.clone()).await;
     create(&server, "internal").await;
     for statement in [
         "UPDATE audit_log SET actor = 'mallory'",
@@ -186,7 +191,7 @@ async fn evidence_cannot_be_altered(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn unstorable_text_is_the_callers_mistake(pool: PgPool) {
-    let server = server(pool);
+    let server = server(pool).await;
     let body = json!({ "title": "nul \u{0} byte" });
     let (status, _) = send(&server, "POST", "/documents", "alice", body).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

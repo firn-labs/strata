@@ -2,8 +2,8 @@
 #   cp deploy/.env.example deploy/.env    # then fill it in
 #   docker compose -f deploy/docker-compose.yml up --build
 #
-# There is no login yet: callers state who they are. The stack is therefore
-# reachable from this machine only; do not expose it to a network.
+# The stack is reachable from this machine only and speaks plain HTTP. To open
+# it to others, put a reverse proxy with HTTPS in front.
 name: strata
 
 services:
@@ -31,7 +31,15 @@ services:
       RUST_LOG: info
       DATABASE_URL: postgres://strata:${POSTGRES_PASSWORD}@database/strata
       STRATA_OPERATOR_KEY: ${STRATA_OPERATOR_KEY:?see deploy/.env.example}
+      STRATA_WORKFLOW_TOKEN: ${STRATA_WORKFLOW_TOKEN:?see deploy/.env.example}
       STRATA_MAX_UPLOAD_MB: ${STRATA_MAX_UPLOAD_MB:-1024}
+      STRATA_PUBLIC_URL: ${STRATA_PUBLIC_URL:-http://localhost:${STRATA_PORT:-8000}}
+      STRATA_SSO_ISSUER: ${STRATA_SSO_ISSUER:-}
+      STRATA_SSO_CLIENT_ID: ${STRATA_SSO_CLIENT_ID:-}
+      STRATA_SSO_CLIENT_SECRET: ${STRATA_SSO_CLIENT_SECRET:-}
+      STRATA_SSO_SCOPES: ${STRATA_SSO_SCOPES:-}
+      STRATA_SSO_GROUPS_CLAIM: ${STRATA_SSO_GROUPS_CLAIM:-}
+      STRATA_SSO_CREATE_ACCOUNTS: ${STRATA_SSO_CREATE_ACCOUNTS:-}
     volumes:
       - strata-data:/var/lib/strata
     depends_on:
@@ -46,8 +54,12 @@ services:
     environment:
       RUST_LOG: info
       DATABASE_URL: postgres://strata:${POSTGRES_PASSWORD}@database/strata
+      STRATA_SERVER_URL: http://server:8080
+      STRATA_WORKFLOW_TOKEN: ${STRATA_WORKFLOW_TOKEN}
     depends_on:
       database:
+        condition: service_healthy
+      server:
         condition: service_healthy
 
   frontend:

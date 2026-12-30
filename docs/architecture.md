@@ -26,8 +26,10 @@ The only component with access to storage media. Responsibilities:
 - **Versioning & history**: every upload creates a version attributed to user + time;
   access and change logging with classification-dependent depth
   (see [content-api.md](content-api.md)).
-- **AuthN/AuthZ**: SSO/OIDC via the company identity provider, MFA-capable; permissions
-  by user/group, document status, and granular rights within an E-Akte.
+- **AuthN/AuthZ**: built-in accounts, optionally single sign-on (OIDC) through an
+  identity provider that can require MFA; permissions by user/group on folders,
+  narrowed by document status, and granular rights within an E-Akte
+  (see [access-api.md](access-api.md)).
 - **Retention & preservation (Preserve)**: deletion deadlines per document type or
   department, deletion evidence (Löschnachweis), tamper-evident audit trail, long-term
   format conversion hooks.
@@ -87,3 +89,6 @@ sidecars. A desktop companion app may come later; the server is the product.
 | 6 | API-first: every server capability callable by the workflow layer | Logic lives in workflows (founding research); UI-only features would break that model |
 | 7 | PostgreSQL for metadata, flows and full-text search | Concurrent writers, built-in German and English stemming, one database for both services |
 | 8 | Built-in accounts, with OIDC single sign-on as an option | Many self-hosters run no identity provider; organizations expect one |
+| 9 | The nearest access list decides alone; lists do not add up | One look answers who has access. Adding rights up the tree needs exceptions, and those need explaining |
+| 10 | Administrators do not automatically see documents | Running a system is not a reason to read everybody's files; giving oneself access leaves a trace |
+| 11 | The server owns accounts and sessions, the engine asks it | Signing out or being disabled works everywhere at once, without shared secrets or tokens that outlive it |

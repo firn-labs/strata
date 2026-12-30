@@ -3,7 +3,7 @@
 //! These drive the real router in-process: register a flow, trigger runs,
 //! and read the step-by-step trace back through the query API.
 
-use std::sync::Arc;
+mod common;
 
 use axum::Router;
 use axum::body::Body;
@@ -11,28 +11,19 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use strata_workflow::{AppState, app};
 use tower::ServiceExt;
 
-fn server(pool: PgPool) -> Router {
-    app(Arc::new(AppState::new(pool)))
-}
-
-/// Send one request as `user` (with optional comma-separated groups) and
-/// return status code plus parsed JSON body.
+/// Send one request as `user` and return status code plus parsed JSON body.
 async fn send(
     server: &Router,
     method: &str,
     uri: &str,
-    identity: Option<(&str, &str)>,
+    user: Option<&str>,
     body: Option<Value>,
 ) -> (StatusCode, Value) {
     let mut request = Request::builder().method(method).uri(uri);
-    if let Some((user, groups)) = identity {
-        request = request.header("x-strata-user", user);
-        if !groups.is_empty() {
-            request = request.header("x-strata-groups", groups);
-        }
+    if let Some(user) = user {
+        request = request.header("authorization", format!("Bearer {user}"));
     }
     let request = match body {
         Some(json) => request
@@ -74,14 +65,7 @@ fn invoice_flow() -> Value {
 }
 
 async fn register_flow(server: &Router, definition: Value) -> Value {
-    let (status, flow) = send(
-        server,
-        "POST",
-        "/flows",
-        Some(("alice", "")),
-        Some(definition),
-    )
-    .await;
+    let (status, flow) = send(server, "POST", "/flows", Some("alice"), Some(definition)).await;
     assert_eq!(status, StatusCode::CREATED, "{flow}");
     flow
 }
@@ -96,7 +80,7 @@ async fn trigger_run(
         server,
         "POST",
         &format!("/flows/{flow_id}/runs"),
-        Some((user, "")),
+        Some(user),
         Some(json!({ "trigger": "upload", "input": input })),
     )
     .await
@@ -104,30 +88,23 @@ async fn trigger_run(
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn requests_without_identity_are_rejected(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
     let (status, body) = send(&server, "GET", "/flows", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    assert!(body["error"].as_str().unwrap().contains("x-strata-user"));
+    assert!(body["error"].as_str().unwrap().contains("sign in"));
 }
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn registered_flows_can_be_listed_and_fetched(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
     let flow = register_flow(&server, invoice_flow()).await;
     let id = flow["id"].as_str().unwrap();
 
-    let (status, all) = send(&server, "GET", "/flows", Some(("bob", "")), None).await;
+    let (status, all) = send(&server, "GET", "/flows", Some("bob"), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(all.as_array().unwrap().len(), 1);
 
-    let (status, fetched) = send(
-        &server,
-        "GET",
-        &format!("/flows/{id}"),
-        Some(("bob", "")),
-        None,
-    )
-    .await;
+    let (status, fetched) = send(&server, "GET", &format!("/flows/{id}"), Some("bob"), None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(fetched["name"], "Incoming invoices");
     assert_eq!(fetched["nodes"].as_array().unwrap().len(), 4);
@@ -135,12 +112,12 @@ async fn registered_flows_can_be_listed_and_fetched(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn structurally_broken_flows_are_rejected_at_registration(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
     let (status, body) = send(
         &server,
         "POST",
         "/flows",
-        Some(("alice", "")),
+        Some("alice"),
         Some(json!({
             "name": "broken",
             "nodes": [{ "id": "lonely", "kind": "step" }],
@@ -154,7 +131,7 @@ async fn structurally_broken_flows_are_rejected_at_registration(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn a_run_records_trigger_inputs_decisions_outcomes_and_timestamps(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
     let flow = register_flow(&server, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap();
 
@@ -191,7 +168,7 @@ async fn a_run_records_trigger_inputs_decisions_outcomes_and_timestamps(pool: Pg
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn the_small_invoice_takes_the_other_branch(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
     let flow = register_flow(&server, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap();
 
@@ -207,7 +184,7 @@ async fn the_small_invoice_takes_the_other_branch(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn a_failing_run_is_traced_up_to_the_failing_step(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
     let flow = register_flow(&server, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap();
 
@@ -231,7 +208,7 @@ async fn a_failing_run_is_traced_up_to_the_failing_step(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn run_history_is_queryable_per_flow_and_filterable_by_status(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
     let flow = register_flow(&server, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap();
 
@@ -243,7 +220,7 @@ async fn run_history_is_queryable_per_flow_and_filterable_by_status(pool: PgPool
         &server,
         "GET",
         &format!("/flows/{flow_id}/runs"),
-        Some(("bob", "")),
+        Some("bob"),
         None,
     )
     .await;
@@ -260,7 +237,7 @@ async fn run_history_is_queryable_per_flow_and_filterable_by_status(pool: PgPool
         &server,
         "GET",
         &format!("/flows/{flow_id}/runs?status=failed"),
-        Some(("bob", "")),
+        Some("bob"),
         None,
     )
     .await;
@@ -271,7 +248,7 @@ async fn run_history_is_queryable_per_flow_and_filterable_by_status(pool: PgPool
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn a_single_run_is_retrievable_with_its_full_trace(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
     let flow = register_flow(&server, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap();
 
@@ -282,7 +259,7 @@ async fn a_single_run_is_retrievable_with_its_full_trace(pool: PgPool) {
         &server,
         "GET",
         &format!("/runs/{run_id}"),
-        Some(("bob", "")),
+        Some("bob"),
         None,
     )
     .await;
@@ -294,7 +271,7 @@ async fn a_single_run_is_retrievable_with_its_full_trace(pool: PgPool) {
         &server,
         "GET",
         &format!("/runs/{}", uuid::Uuid::nil()),
-        Some(("bob", "")),
+        Some("bob"),
         None,
     )
     .await;
@@ -304,7 +281,7 @@ async fn a_single_run_is_retrievable_with_its_full_trace(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn only_trigger_nodes_start_runs(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
     let flow = register_flow(&server, invoice_flow()).await;
     let flow_id = flow["id"].as_str().unwrap();
 
@@ -312,7 +289,7 @@ async fn only_trigger_nodes_start_runs(pool: PgPool) {
         &server,
         "POST",
         &format!("/flows/{flow_id}/runs"),
-        Some(("carol", "")),
+        Some("carol"),
         Some(json!({ "trigger": "file", "input": {} })),
     )
     .await;
@@ -328,7 +305,7 @@ async fn only_trigger_nodes_start_runs(pool: PgPool) {
         &server,
         "POST",
         &format!("/flows/{flow_id}/runs"),
-        Some(("carol", "")),
+        Some("carol"),
         Some(json!({ "trigger": "ghost", "input": {} })),
     )
     .await;
@@ -338,14 +315,47 @@ async fn only_trigger_nodes_start_runs(pool: PgPool) {
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn runs_against_unknown_flows_are_not_found(pool: PgPool) {
-    let server = server(pool);
+    let server = common::engine(pool).await;
     let (status, _) = send(
         &server,
         "POST",
         &format!("/flows/{}/runs", uuid::Uuid::nil()),
-        Some(("carol", "")),
+        Some("carol"),
         Some(json!({ "trigger": "upload" })),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn the_core_server_decides_who_a_caller_is(pool: PgPool) {
+    let server = common::engine(pool).await;
+    let (status, _) = send(&server, "GET", "/flows", Some("stranger"), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // A browser session works too, but not for changes from other pages.
+    for (site, expected) in [
+        ("same-origin", StatusCode::CREATED),
+        ("cross-site", StatusCode::FORBIDDEN),
+    ] {
+        let request = Request::post("/flows")
+            .header("cookie", "strata_session=alice")
+            .header("sec-fetch-site", site)
+            .header("content-type", "application/json")
+            .body(Body::from(invoice_flow().to_string()))
+            .unwrap();
+        let response = server.clone().oneshot(request).await.unwrap();
+        assert_eq!(response.status(), expected, "{site}");
+    }
+
+    // Imports can replace anybody's flows.
+    let (status, _) = send(
+        &server,
+        "POST",
+        "/flows/import",
+        Some("alice"),
+        Some(json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }

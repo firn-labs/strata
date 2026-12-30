@@ -23,6 +23,8 @@ pub enum DocumentAction {
     View,
     /// Modify content or metadata.
     Edit,
+    /// File the document in another folder, which can change who has access.
+    Move,
     /// Destroy the document (used by the retention engine, PRESERVE-06).
     Delete,
     /// Move the document to another lifecycle status.
@@ -36,9 +38,10 @@ pub enum DocumentAction {
 }
 
 impl DocumentAction {
-    pub const ALL: [DocumentAction; 7] = [
+    pub const ALL: [DocumentAction; 8] = [
         DocumentAction::View,
         DocumentAction::Edit,
+        DocumentAction::Move,
         DocumentAction::Delete,
         DocumentAction::ChangeStatus,
         DocumentAction::SetRetention,
@@ -49,13 +52,16 @@ impl DocumentAction {
 
 /// Who a permission rule applies to.
 ///
-/// Serializes to `"owner"`, `"anyone"`, `{"user": "alice"}`, or
+/// Serializes to `"owner"`, `"manager"`, `"anyone"`, `{"user": "alice"}`, or
 /// `{"group": "accounting"}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Trustee {
     /// The user recorded as the document's owner.
     Owner,
+    /// Whoever holds [`Manage`](crate::AccessLevel::Manage) where the
+    /// document is filed. Only meaningful in a [`StatusPolicy`].
+    Manager,
     /// Any authenticated user.
     Anyone,
     /// A named user (ACCESS-09).
@@ -74,24 +80,46 @@ pub struct Actor {
     pub groups: Vec<String>,
 }
 
+/// How an actor relates to the object a rule is checked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Standing {
+    pub owner: bool,
+    pub manager: bool,
+}
+
+impl From<bool> for Standing {
+    /// For objects that only know an owner.
+    fn from(owner: bool) -> Self {
+        Self {
+            owner,
+            manager: false,
+        }
+    }
+}
+
 impl Actor {
-    fn matches(&self, trustee: &Trustee, is_owner: bool) -> bool {
+    fn matches(&self, trustee: &Trustee, standing: Standing) -> bool {
         match trustee {
             Trustee::Anyone => true,
-            Trustee::Owner => is_owner,
+            Trustee::Owner => standing.owner,
+            Trustee::Manager => standing.manager,
             Trustee::User(name) => *name == self.user,
             Trustee::Group(name) => self.groups.iter().any(|g| g == name),
         }
     }
 
-    /// Whether any of `trustees` matches this actor. `is_owner` says whether
-    /// the actor owns the object the trustees belong to (document, dossier).
-    pub fn matches_any(&self, trustees: &[Trustee], is_owner: bool) -> bool {
-        trustees.iter().any(|t| self.matches(t, is_owner))
+    /// Whether any of `trustees` matches this actor. `standing` says how
+    /// the actor relates to the object the trustees belong to.
+    pub fn matches_any(&self, trustees: &[Trustee], standing: impl Into<Standing>) -> bool {
+        let standing = standing.into();
+        trustees.iter().any(|t| self.matches(t, standing))
     }
 }
 
 /// Permissions per lifecycle status: status → action → allowed trustees.
+///
+/// A second filter behind the access list of the document's folder: it can
+/// take rights away in a status, never grant what the folder denies.
 ///
 /// An action absent from a status's map is denied for everyone — deny by
 /// default, allow by explicit rule.
@@ -103,37 +131,38 @@ pub struct StatusPolicy {
 
 impl StatusPolicy {
     /// Whether `actor` may perform `action` on a document in `status`.
-    /// `is_owner` says whether the actor owns the document in question.
     pub fn allows(
         &self,
         status: DocumentStatus,
         action: DocumentAction,
         actor: &Actor,
-        is_owner: bool,
+        standing: impl Into<Standing>,
     ) -> bool {
         self.rules
             .get(&status)
             .and_then(|actions| actions.get(&action))
-            .is_some_and(|trustees| actor.matches_any(trustees, is_owner))
+            .is_some_and(|trustees| actor.matches_any(trustees, standing))
     }
 
     /// The policy shipped as the initial server configuration.
     ///
-    /// The owner may read the audit trail in every status (STORE-12).
+    /// "Anyone" means anyone the folder admits. "In charge" are the owner and
+    /// the managers of the folder; they may read the audit trail (STORE-12).
     ///
     /// - **Draft**: private to the owner, who also classifies it (STORE-04).
-    /// - **In use**: anyone may view and edit (dossier-level ACLs narrow this
-    ///   later, STORE-09); only the owner moves it on or reclassifies it.
+    /// - **In use**: anyone may view and edit; those in charge refile it,
+    ///   move it on or reclassify it.
     /// - **Archived**: anyone may view (PRESERVE-05: archives stay
-    ///   accessible), nobody edits, the owner may reactivate or release for
-    ///   deletion and manage the deletion deadline (PRESERVE-06).
-    /// - **Deletable**: visible to the owner, deletable by the owner (the
-    ///   retention engine acts with its own authority, PRESERVE-06/07); the
-    ///   deadline stays adjustable by the owner.
+    ///   accessible), nobody edits; those in charge may reactivate it,
+    ///   release it for deletion and set the deletion deadline (PRESERVE-06).
+    /// - **Deletable**: visible to and deletable by those in charge (the
+    ///   retention engine acts with its own authority, PRESERVE-06/07).
     pub fn baseline() -> Self {
         use DocumentAction::*;
         use DocumentStatus::*;
-        use Trustee::{Anyone, Owner};
+        use Trustee::{Anyone, Manager, Owner};
+
+        let in_charge = || vec![Owner, Manager];
 
         let mut rules: BTreeMap<DocumentStatus, BTreeMap<DocumentAction, Vec<Trustee>>> =
             BTreeMap::new();
@@ -143,6 +172,7 @@ impl StatusPolicy {
             BTreeMap::from([
                 (View, vec![Owner]),
                 (Edit, vec![Owner]),
+                (Move, vec![Owner]),
                 (ChangeStatus, vec![Owner]),
                 (Classify, vec![Owner]),
                 (ViewAudit, vec![Owner]),
@@ -153,28 +183,29 @@ impl StatusPolicy {
             BTreeMap::from([
                 (View, vec![Anyone]),
                 (Edit, vec![Anyone]),
-                (ChangeStatus, vec![Owner]),
-                (Classify, vec![Owner]),
-                (ViewAudit, vec![Owner]),
+                (Move, in_charge()),
+                (ChangeStatus, in_charge()),
+                (Classify, in_charge()),
+                (ViewAudit, in_charge()),
             ]),
         );
         rules.insert(
             Archived,
             BTreeMap::from([
                 (View, vec![Anyone]),
-                (ChangeStatus, vec![Owner]),
-                (SetRetention, vec![Owner]),
-                (ViewAudit, vec![Owner]),
+                (ChangeStatus, in_charge()),
+                (SetRetention, in_charge()),
+                (ViewAudit, in_charge()),
             ]),
         );
         rules.insert(
             Deletable,
             BTreeMap::from([
-                (View, vec![Owner]),
-                (Delete, vec![Owner]),
-                (ChangeStatus, vec![Owner]),
-                (SetRetention, vec![Owner]),
-                (ViewAudit, vec![Owner]),
+                (View, in_charge()),
+                (Delete, in_charge()),
+                (ChangeStatus, in_charge()),
+                (SetRetention, in_charge()),
+                (ViewAudit, in_charge()),
             ]),
         );
 

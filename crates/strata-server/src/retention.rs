@@ -28,12 +28,13 @@ use sqlx::types::Json as Jsonb;
 use strata_common::{
     CertificateId, DeletionCertificate, DeletionTrigger, DocumentAction, DocumentId,
     DocumentStatus, ExpiryAction, RetentionDeadline, RetentionNotification, RetentionPlan,
-    RetentionSource, StatusPolicy,
+    RetentionSource,
 };
 
-use crate::documents::{self, DocumentRecord, authorize};
+use crate::access::Access;
+use crate::documents::{self, DocumentRecord};
 use crate::error::ApiError;
-use crate::identity::Principal;
+use crate::identity::{Caller, Operator, Principal};
 use crate::{AppState, audit, content, placement, policy};
 
 /// A standard deadline of `days` retention, counted from `start`.
@@ -61,13 +62,13 @@ pub async fn set_deadline(
 ) -> Result<Json<DocumentRecord>, ApiError> {
     let mut tx = state.pool.begin().await?;
     let mut record = documents::load_locked(&mut tx, id).await?;
-    let policy: StatusPolicy = policy::current(&mut tx).await?;
+    let access = Access::at(&mut tx, &actor, record.folder.as_deref()).await?;
 
     // Existence masking first (a caller who may not view gets 404), then the
     // lifecycle invariant: the retention clock starts at archiving, so this
     // is a 409 even for callers a policy would otherwise permit — the rule is
     // PRESERVE-06's, not the policy's. The permission check comes last.
-    authorize(&policy, &record, DocumentAction::View, &actor)?;
+    access.authorize(&record, DocumentAction::View)?;
     if !matches!(
         record.status,
         DocumentStatus::Archived | DocumentStatus::Deletable
@@ -76,7 +77,7 @@ pub async fn set_deadline(
             status: record.status,
         });
     }
-    authorize(&policy, &record, DocumentAction::SetRetention, &actor)?;
+    access.authorize(&record, DocumentAction::SetRetention)?;
 
     let now = strata_db::now();
     let previous = record.retention.take();
@@ -211,7 +212,7 @@ pub struct SweepOutcome {
 /// nothing left to do.
 pub async fn sweep(
     State(state): State<Arc<AppState>>,
-    Principal(actor): Principal,
+    Operator(actor): Operator,
 ) -> Result<Json<SweepOutcome>, ApiError> {
     crate::uninterrupted(async move {
         let mut outcome = SweepOutcome {
@@ -313,27 +314,38 @@ async fn expire(
     Ok(())
 }
 
-/// `GET /retention/deletions` — the deletion history: every certificate ever
-/// issued, oldest first (PRESERVE-08).
+/// `GET /retention/deletions` — the deletion history, oldest first
+/// (PRESERVE-08): every certificate for administrators, those of their own
+/// documents for everybody else.
 pub async fn deletions_list(
     State(state): State<Arc<AppState>>,
-    Principal(_actor): Principal,
+    caller: Caller,
 ) -> Result<Json<Vec<Jsonb<DeletionCertificate>>>, ApiError> {
-    let certificates = sqlx::query_scalar("SELECT certificate FROM deletions ORDER BY seq")
-        .fetch_all(&state.pool)
-        .await?;
+    let certificates = sqlx::query_scalar(
+        "SELECT certificate FROM deletions
+         WHERE $1 OR certificate ->> 'owner' = $2 ORDER BY seq",
+    )
+    .bind(caller.identity.administrator)
+    .bind(&caller.identity.user)
+    .fetch_all(&state.pool)
+    .await?;
     Ok(Json(certificates))
 }
 
 /// `GET /retention/notifications` — expiry notifications issued so far,
-/// oldest first (PRESERVE-07).
+/// oldest first (PRESERVE-07): all of them for administrators, for everybody
+/// else those they are responsible for.
 pub async fn notifications_list(
     State(state): State<Arc<AppState>>,
-    Principal(_actor): Principal,
+    caller: Caller,
 ) -> Result<Json<Vec<Jsonb<RetentionNotification>>>, ApiError> {
-    let notifications =
-        sqlx::query_scalar("SELECT notification FROM retention_notifications ORDER BY seq")
-            .fetch_all(&state.pool)
-            .await?;
+    let notifications = sqlx::query_scalar(
+        "SELECT notification FROM retention_notifications
+         WHERE $1 OR notification ->> 'responsible' = $2 ORDER BY seq",
+    )
+    .bind(caller.identity.administrator)
+    .bind(&caller.identity.user)
+    .fetch_all(&state.pool)
+    .await?;
     Ok(Json(notifications))
 }

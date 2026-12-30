@@ -27,8 +27,7 @@ flow export/import and run traces exist as APIs and are covered by tests.
 ### 0.2 — Data that stays
 
 Implemented; issues #17, #24, #25, #26, #29 and most of #20 and #21. Comparing
-versions and mandatory comments follow with document types (0.5), the
-installation-wide audit view with administrators (0.3).
+versions and mandatory comments follow with document types (0.5).
 
 - Durable metadata in PostgreSQL, with schema migrations, for both services.
   This includes the parts that get no UI in 1.0 (dossiers, retention, classification).
@@ -40,6 +39,9 @@ installation-wide audit view with administrators (0.3).
 **Done when** a restart and a container rebuild lose nothing, and an overwritten document can be restored.
 
 ### 0.3 — Login and permissions
+
+Implemented; see [access-api.md](access-api.md). Issues #18, #19 and the rest of
+#21. Permissions on flows follow in 0.6.
 
 - Real authentication replaces the identity headers: built-in accounts, plus optional single sign-on via OIDC (ACCESS-11).
 - Administrator role; policy endpoints restricted to it.
@@ -98,6 +100,5 @@ S3 storage (STORE-02) can be added at any point after 0.2.
 
 ## Assumptions to confirm
 
-- **Permissions:** inherited from folders, as described under 0.3. Today a folder is only a text path on the document.
 - **Already built, no UI in 1.0:** dossiers, retention and classification stay available through the API.
 - **Interface builder after 1.0:** the catalog rates it `must`, but it needs a stable interface to build on.

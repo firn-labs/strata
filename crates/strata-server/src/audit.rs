@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::AppState;
 use crate::documents::{self, DocumentRecord};
 use crate::error::ApiError;
-use crate::identity::Principal;
+use crate::identity::{Administrator, Principal};
 
 /// Append one entry. `subject` is the document or dossier concerned; `None`
 /// for installation-wide changes such as policies.
@@ -102,6 +102,49 @@ pub async fn list(
     .bind(query.after)
     .bind(query.limit.unwrap_or(1000).clamp(1, 1000))
     .fetch_all(&mut *conn)
+    .await?;
+    Ok(Json(entries))
+}
+
+/// An entry of the installation-wide trail, which says what it is about.
+#[derive(Debug, Serialize, sqlx::FromRow)]
+pub struct GlobalEntry {
+    #[serde(flatten)]
+    #[sqlx(flatten)]
+    pub entry: AuditEntry,
+    /// The document, dossier, or folder concerned, if it is one.
+    pub subject: Option<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GlobalQuery {
+    #[serde(default)]
+    pub after: i64,
+    pub limit: Option<i64>,
+    /// Only what this user did.
+    pub actor: Option<String>,
+    /// Only this action, e.g. `folder.access_set`.
+    pub action: Option<String>,
+}
+
+/// `GET /audit?after=<seq>&limit=<n>&actor=<user>&action=<action>` — the
+/// whole trail, oldest first, for administrators.
+pub async fn list_all(
+    State(state): State<Arc<AppState>>,
+    Administrator(_): Administrator,
+    Query(query): Query<GlobalQuery>,
+) -> Result<Json<Vec<GlobalEntry>>, ApiError> {
+    let entries = sqlx::query_as(
+        "SELECT seq, at, actor, action, details, subject FROM audit_log
+         WHERE seq > $1 AND ($2::text IS NULL OR actor = $2)
+           AND ($3::text IS NULL OR action = $3)
+         ORDER BY seq LIMIT $4",
+    )
+    .bind(query.after)
+    .bind(query.actor)
+    .bind(query.action)
+    .bind(query.limit.unwrap_or(1000).clamp(1, 1000))
+    .fetch_all(&state.pool)
     .await?;
     Ok(Json(entries))
 }
