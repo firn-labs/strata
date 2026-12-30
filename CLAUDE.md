@@ -8,6 +8,7 @@ SvelteKit frontend. See `docs/architecture.md` before making cross-layer changes
 
 - `crates/strata-common` — types shared across services (wire format lives here)
 - `crates/strata-storage` — `StorageProvider` trait + backends; only stores bytes, no metadata logic
+- `crates/strata-db` — PostgreSQL connection and migrations, shared by both services
 - `crates/strata-server` — core API: documents, metadata, versioning, auth, audit, retention, search
 - `crates/strata-workflow` — workflow engine: flow definitions (JSON graphs), execution, logging
 - `frontend/` — SvelteKit + Svelte 5 + Tailwind v4 + TypeScript
@@ -23,6 +24,10 @@ SvelteKit frontend. See `docs/architecture.md` before making cross-layer changes
 - Storage providers implement `StorageProvider` and store *bytes only* — versioning,
   permissions, and metadata belong to the server.
 - Documents are addressed by `DocumentId`, never by storage path.
+- Durable state lives in PostgreSQL. Each service owns its schema and its `migrations/`;
+  released migrations are never edited, only added to.
+- Changes and their audit entry are written in one transaction. Blobs are write-once:
+  write new blobs before the commit, remove old ones after it.
 - Types crossing a service boundary go in `strata-common`.
 - Workflow definitions must stay plain serializable data (JSON graphs) — the visual
   editor, textual view, and engine all consume the same structure.
@@ -32,7 +37,7 @@ SvelteKit frontend. See `docs/architecture.md` before making cross-layer changes
 ```bash
 cargo fmt --check
 cargo clippy --workspace -- -D warnings
-cargo test --workspace
+cargo test --workspace        # needs DATABASE_URL, a role that may create databases
 cd frontend && npm run lint && npm run check && npm run test:unit -- --run
 ```
 

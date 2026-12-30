@@ -12,7 +12,9 @@ use std::sync::Arc;
 
 use anyhow::Context;
 use strata_common::BackendLocation;
-use strata_server::{AppState, OperatorKey, SERVICE, StorageBackend, app};
+use strata_server::{
+    AppState, DEFAULT_MAX_UPLOAD_BYTES, MIGRATOR, OperatorKey, SCHEMA, SERVICE, StorageBackend, app,
+};
 use strata_storage::LocalFsProvider;
 
 #[tokio::main]
@@ -23,19 +25,29 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    // The operator-owned encryption key (STORE-04). Without one configured,
-    // a fresh key is generated: fine while document metadata is in-memory
-    // anyway, but blobs encrypted with it are unreadable after a restart.
-    let operator_key = match std::env::var("STRATA_OPERATOR_KEY") {
-        Ok(hex) => OperatorKey::from_hex(&hex)
-            .context("STRATA_OPERATOR_KEY must be 64 hex characters (32 bytes)")?,
-        Err(_) => {
-            tracing::warn!(
-                "STRATA_OPERATOR_KEY not set; using an ephemeral key — \
-                 encrypted blobs will be unreadable after a restart"
-            );
-            OperatorKey::generate()
-        }
+    // The operator-owned encryption key (STORE-04). There is no default:
+    // content encrypted with a key nobody kept would be lost.
+    let operator_key = std::env::var("STRATA_OPERATOR_KEY")
+        .ok()
+        .and_then(|hex| OperatorKey::from_hex(&hex))
+        .context(
+            "STRATA_OPERATOR_KEY must be set to 64 hex characters; \
+             create one with `openssl rand -hex 32` and keep a copy in a safe place",
+        )?;
+
+    let database_url = std::env::var("DATABASE_URL")
+        .context("DATABASE_URL must be set, e.g. postgres://strata:password@localhost/strata")?;
+    let pool = strata_db::connect(&database_url, SCHEMA, &MIGRATOR)
+        .await
+        .context("cannot open the database")?;
+
+    let max_upload_bytes = match std::env::var("STRATA_MAX_UPLOAD_MB") {
+        Ok(megabytes) => megabytes
+            .parse::<u64>()
+            .ok()
+            .and_then(|mb| mb.checked_mul(1024 * 1024))
+            .context("STRATA_MAX_UPLOAD_MB must be a whole number of megabytes")?,
+        Err(_) => DEFAULT_MAX_UPLOAD_BYTES,
     };
 
     let storage_root =
@@ -47,11 +59,20 @@ async fn main() -> anyhow::Result<()> {
         provider: Arc::new(LocalFsProvider::new(storage_root)),
     }];
 
-    let app = app(Arc::new(AppState::with_storage(backends, operator_key)));
+    let state =
+        AppState::with_storage(pool, backends, operator_key).max_upload_bytes(max_upload_bytes);
+    anyhow::ensure!(
+        state.operator_key_matches().await?,
+        "STRATA_OPERATOR_KEY differs from the key this installation was set up with; \
+         existing encrypted content cannot be read with it"
+    );
+    let app = app(Arc::new(state));
 
     let addr = std::env::var("STRATA_SERVER_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!(%addr, "{SERVICE} listening");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(strata_db::shutdown_requested())
+        .await?;
     Ok(())
 }

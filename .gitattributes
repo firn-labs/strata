@@ -1,0 +1,8 @@
+* text=auto
+
+# Migrations are identified by a checksum of their bytes, which must be the
+# same on every platform.
+*.sql text eol=lf
+
+# These end up in Linux containers.
+deploy/** text eol=lf

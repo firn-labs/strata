@@ -17,7 +17,7 @@
 //! caller may not view is invisible to every mode, exactly as in
 //! `GET /documents`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use axum::Json;
@@ -25,14 +25,17 @@ use axum::extract::{Path, Query, State};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use strata_common::{
     Actor, Confidentiality, DocumentAction, DocumentId, DocumentRef, DocumentStatus, FilterExpr,
+    StatusPolicy,
 };
+use uuid::Uuid;
 
-use crate::AppState;
-use crate::documents::{DocumentRecord, normalize_folder};
+use crate::documents::{self, DocumentRecord, normalize_folder, select_documents};
 use crate::error::ApiError;
 use crate::identity::Principal;
+use crate::{AppState, audit, policy};
 
 /// One search result. Carries the document's stable reference (SEARCH-04)
 /// and enough descriptive fields to render a result list without a second
@@ -187,41 +190,61 @@ fn field_values(record: &DocumentRecord, field: &str) -> Option<Vec<String>> {
     }
 }
 
+/// A document that satisfied a query, with the text around the first word.
+struct Match {
+    record: DocumentRecord,
+    snippet: Option<String>,
+}
+
 /// All documents the caller may view, matched against `criteria`, newest
 /// first. The single query core behind every search mode.
-fn run_query(
+async fn run_query(
     state: &AppState,
     actor: &Actor,
     criteria: &Criteria,
-) -> Result<Vec<DocumentRecord>, ApiError> {
-    let documents = state.documents.read().expect("documents lock poisoned");
-    let policy = state.policy.read().expect("policy lock poisoned");
-    let texts = state.texts.read().expect("texts lock poisoned");
+) -> Result<Vec<Match>, ApiError> {
+    let mut conn = state.pool.acquire().await?;
+    let policy: StatusPolicy = policy::current(&mut conn).await?;
+    let records = sqlx::query(select_documents!())
+        .try_map(documents::from_row)
+        .fetch_all(&mut *conn)
+        .await?;
+    // Every document is looked at, and for text queries every text as well;
+    // an index takes over with SEARCH-01's performance work (ACCESS-12).
+    let texts: HashMap<Uuid, String> = if criteria.words.is_empty() {
+        HashMap::new()
+    } else {
+        sqlx::query_as("SELECT document, text FROM document_texts")
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .collect()
+    };
 
     let mut matches = Vec::new();
-    for record in documents.values() {
+    for record in records {
         let is_owner = record.owner == actor.user;
         if !policy.allows(record.status, DocumentAction::View, actor, is_owner) {
             continue;
         }
-        let text = texts.get(&record.id).map(|t| t.text.as_str());
-        if criteria.matches(record, text)? {
-            matches.push(record.clone());
+        let text = texts.get(&record.id.0).map(String::as_str);
+        if criteria.matches(&record, text)? {
+            matches.push(Match {
+                snippet: text.and_then(|text| snippet(text, criteria.words.first()?)),
+                record,
+            });
         }
     }
     matches.sort_by(|a, b| {
-        b.created_at
-            .cmp(&a.created_at)
-            .then_with(|| a.id.0.cmp(&b.id.0))
+        b.record
+            .created_at
+            .cmp(&a.record.created_at)
+            .then_with(|| a.record.id.0.cmp(&b.record.id.0))
     });
     Ok(matches)
 }
 
-fn to_hit(state: &AppState, record: DocumentRecord, words: &[String]) -> SearchHit {
-    let snippet = words.first().and_then(|word| {
-        let texts = state.texts.read().expect("texts lock poisoned");
-        texts.get(&record.id).and_then(|t| snippet(&t.text, word))
-    });
+fn to_hit(Match { record, snippet }: Match) -> SearchHit {
     SearchHit {
         reference: DocumentRef::new(record.id),
         id: record.id,
@@ -279,16 +302,13 @@ pub async fn search(
         query.created_after,
         query.created_before,
     )?;
-    let mut matches = run_query(&state, &actor, &criteria)?;
+    let mut matches = run_query(&state, &actor, &criteria).await?;
 
     let total = matches.len();
     if let Some(limit) = query.limit {
         matches.truncate(limit);
     }
-    let hits = matches
-        .into_iter()
-        .map(|record| to_hit(&state, record, &criteria.words))
-        .collect();
+    let hits = matches.into_iter().map(to_hit).collect();
 
     Ok(Json(SearchResponse { total, hits }))
 }
@@ -332,7 +352,7 @@ pub async fn folders(
         .unwrap_or_else(|| "/".to_string());
 
     let criteria = Criteria::compile(None, None, None, None, None)?;
-    let visible = run_query(&state, &actor, &criteria)?;
+    let visible = run_query(&state, &actor, &criteria).await?;
 
     // Path prefix child folders extend: "" at the root (paths start with
     // '/'), the folder itself everywhere else.
@@ -340,12 +360,12 @@ pub async fn folders(
 
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     let mut direct = Vec::new();
-    for record in visible {
-        let Some(folder) = record.folder.clone() else {
+    for found in visible {
+        let Some(folder) = found.record.folder.clone() else {
             continue;
         };
         if folder == under {
-            direct.push(to_hit(&state, record, &[]));
+            direct.push(to_hit(found));
         } else if let Some(rest) = folder.strip_prefix(prefix)
             && let Some(child) = rest.strip_prefix('/').and_then(|r| r.split('/').next())
         {
@@ -380,7 +400,7 @@ pub enum Granularity {
 
 impl Granularity {
     fn bucket(self, at: Timestamp) -> String {
-        let zoned = at.to_zoned(TimeZone::UTC);
+        let zoned = at.to_zoned_datetime(TimeZone::UTC);
         let format = match self {
             Granularity::Year => "%Y",
             Granularity::Month => "%Y-%m",
@@ -424,10 +444,10 @@ pub async fn timeline(
         query.created_after,
         query.created_before,
     )?;
-    let matches = run_query(&state, &actor, &criteria)?;
+    let matches = run_query(&state, &actor, &criteria).await?;
 
     let mut buckets: BTreeMap<String, usize> = BTreeMap::new();
-    for record in &matches {
+    for Match { record, .. } in &matches {
         *buckets
             .entry(query.granularity.bucket(record.created_at))
             .or_default() += 1;
@@ -452,8 +472,8 @@ pub async fn resolve(
     let reference: DocumentRef = raw.parse().map_err(|_| ApiError::InvalidReference(raw))?;
     let id = reference.0;
 
-    let documents = state.documents.read().expect("documents lock poisoned");
-    let record = documents.get(&id).ok_or(ApiError::DocumentNotFound(id))?;
-    crate::documents::authorize(&state, record, DocumentAction::View, &actor)?;
-    Ok(Json(record.clone()))
+    let mut conn = state.pool.acquire().await?;
+    let record = documents::load_authorized(&mut conn, id, DocumentAction::View, &actor).await?;
+    audit::record_read(&mut conn, &actor.user, "document.read", &record, json!({})).await?;
+    Ok(Json(record))
 }

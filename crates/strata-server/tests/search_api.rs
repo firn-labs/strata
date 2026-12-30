@@ -12,11 +12,12 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use strata_server::{AppState, app};
 use tower::ServiceExt;
 
-fn server() -> Router {
-    app(Arc::new(AppState::new()))
+fn server(pool: PgPool) -> Router {
+    app(Arc::new(AppState::new(pool)))
 }
 
 /// Send one request as `user` (with optional comma-separated groups) and
@@ -83,9 +84,9 @@ fn hit_titles(response: &Value) -> Vec<&str> {
 
 // ---------------------------------------------------------------- SEARCH-01
 
-#[tokio::test]
-async fn full_text_search_covers_extracted_text_title_and_keywords() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn full_text_search_covers_extracted_text_title_and_keywords(pool: PgPool) {
+    let server = server(pool);
     let report = create_active_document(&server, "alice", json!({ "title": "Q3 Report" })).await;
     let report_id = report["id"].as_str().unwrap();
     create_active_document(
@@ -151,9 +152,9 @@ async fn full_text_search_covers_extracted_text_title_and_keywords() {
     assert_eq!(found["total"], 0);
 }
 
-#[tokio::test]
-async fn full_text_hits_carry_a_snippet_of_the_matched_text() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn full_text_hits_carry_a_snippet_of_the_matched_text(pool: PgPool) {
+    let server = server(pool);
     let doc = create_active_document(&server, "alice", json!({ "title": "Handbook" })).await;
     let id = doc["id"].as_str().unwrap();
 
@@ -182,9 +183,9 @@ async fn full_text_hits_carry_a_snippet_of_the_matched_text() {
     assert!(snippet.starts_with('…') && snippet.ends_with('…'));
 }
 
-#[tokio::test]
-async fn search_never_reveals_documents_the_caller_may_not_view() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn search_never_reveals_documents_the_caller_may_not_view(pool: PgPool) {
+    let server = server(pool);
     // A draft is visible only to its owner under the baseline policy.
     let (status, doc) = send(
         &server,
@@ -232,9 +233,9 @@ async fn search_never_reveals_documents_the_caller_may_not_view() {
 
 // ---------------------------------------------------------------- SEARCH-02
 
-#[tokio::test]
-async fn boolean_filters_combine_fields_operators_and_parentheses() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn boolean_filters_combine_fields_operators_and_parentheses(pool: PgPool) {
+    let server = server(pool);
     create_active_document(
         &server,
         "alice",
@@ -305,9 +306,9 @@ async fn boolean_filters_combine_fields_operators_and_parentheses() {
     assert_eq!(found["total"], 0);
 }
 
-#[tokio::test]
-async fn malformed_filters_and_unknown_fields_are_rejected() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn malformed_filters_and_unknown_fields_are_rejected(pool: PgPool) {
+    let server = server(pool);
     create_active_document(&server, "alice", json!({ "title": "Anything" })).await;
 
     let (status, body) = send(
@@ -341,9 +342,9 @@ async fn malformed_filters_and_unknown_fields_are_rejected() {
 
 // ---------------------------------------------------------------- SEARCH-03
 
-#[tokio::test]
-async fn folder_listing_walks_the_filing_tree_with_subtree_counts() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn folder_listing_walks_the_filing_tree_with_subtree_counts(pool: PgPool) {
+    let server = server(pool);
     for (title, folder) in [
         ("Invoice A", "/finance/invoices"),
         ("Invoice B", "/finance/invoices"),
@@ -407,9 +408,9 @@ async fn folder_listing_walks_the_filing_tree_with_subtree_counts() {
     assert_eq!(found["total"], 3);
 }
 
-#[tokio::test]
-async fn folder_counts_exclude_documents_the_caller_may_not_view() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn folder_counts_exclude_documents_the_caller_may_not_view(pool: PgPool) {
+    let server = server(pool);
     create_active_document(
         &server,
         "alice",
@@ -433,9 +434,9 @@ async fn folder_counts_exclude_documents_the_caller_may_not_view() {
     assert_eq!(root["subfolders"][0]["documents"], 2);
 }
 
-#[tokio::test]
-async fn folder_paths_are_normalized_and_garbage_is_rejected() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn folder_paths_are_normalized_and_garbage_is_rejected(pool: PgPool) {
+    let server = server(pool);
     let (status, doc) = send(
         &server,
         "POST",
@@ -458,9 +459,9 @@ async fn folder_paths_are_normalized_and_garbage_is_rejected() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
-#[tokio::test]
-async fn timeline_buckets_matches_by_registration_time() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn timeline_buckets_matches_by_registration_time(pool: PgPool) {
+    let server = server(pool);
     let doc = create_active_document(&server, "alice", json!({ "title": "One" })).await;
     create_active_document(&server, "alice", json!({ "title": "Two" })).await;
     let created_at = doc["created_at"].as_str().unwrap();
@@ -500,9 +501,9 @@ async fn timeline_buckets_matches_by_registration_time() {
     assert_eq!(buckets.as_array().unwrap().len(), 0);
 }
 
-#[tokio::test]
-async fn created_range_filters_search_results() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn created_range_filters_search_results(pool: PgPool) {
+    let server = server(pool);
     create_active_document(&server, "alice", json!({ "title": "Fresh" })).await;
 
     let (_, found) = send(
@@ -528,9 +529,9 @@ async fn created_range_filters_search_results() {
 
 // ---------------------------------------------------------------- SEARCH-04
 
-#[tokio::test]
-async fn every_hit_carries_a_stable_reference_that_resolves() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn every_hit_carries_a_stable_reference_that_resolves(pool: PgPool) {
+    let server = server(pool);
     let doc = create_active_document(&server, "alice", json!({ "title": "Linked" })).await;
     let id = doc["id"].as_str().unwrap();
 
@@ -578,9 +579,9 @@ async fn every_hit_carries_a_stable_reference_that_resolves() {
     assert_eq!(resolved["folder"], "/archive/2026");
 }
 
-#[tokio::test]
-async fn malformed_references_are_bad_requests() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn malformed_references_are_bad_requests(pool: PgPool) {
+    let server = server(pool);
     let (status, _) = send(
         &server,
         "GET",
@@ -604,9 +605,9 @@ async fn malformed_references_are_bad_requests() {
 
 // ------------------------------------------------- CAPTURE-07 / CAPTURE-08
 
-#[tokio::test]
-async fn extracted_text_is_stored_per_document_and_permission_checked() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn extracted_text_is_stored_per_document_and_permission_checked(pool: PgPool) {
+    let server = server(pool);
     let doc = create_active_document(&server, "alice", json!({ "title": "Scan" })).await;
     let id = doc["id"].as_str().unwrap();
 
@@ -645,9 +646,9 @@ async fn extracted_text_is_stored_per_document_and_permission_checked() {
     assert_eq!(fetched["text"], "extracted words");
 }
 
-#[tokio::test]
-async fn patch_updates_indexing_fields_and_search_sees_them_immediately() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn patch_updates_indexing_fields_and_search_sees_them_immediately(pool: PgPool) {
+    let server = server(pool);
     let doc = create_active_document(&server, "alice", json!({ "title": "Untagged" })).await;
     let id = doc["id"].as_str().unwrap();
 
@@ -680,9 +681,9 @@ async fn patch_updates_indexing_fields_and_search_sees_them_immediately() {
 
 // ---------------------------------------------------------------- SEARCH-05
 
-#[tokio::test]
-async fn limit_caps_hits_while_total_reports_all_matches_newest_first() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn limit_caps_hits_while_total_reports_all_matches_newest_first(pool: PgPool) {
+    let server = server(pool);
     for title in ["First", "Second", "Third"] {
         create_active_document(
             &server,

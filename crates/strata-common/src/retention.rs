@@ -173,6 +173,9 @@ pub struct DeletionCertificate {
     /// automatic deletions.
     pub deleted_by: String,
     pub trigger: DeletionTrigger,
+    /// How many content versions were destroyed with the document.
+    #[serde(default)]
+    pub versions: i64,
 }
 
 /// A pending "deadline expired, please act" notification (PRESERVE-07,

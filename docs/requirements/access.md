@@ -68,9 +68,9 @@ permissions and workflow triggers can depend on it.
 
 ## ACCESS-11 — Authentication · `must`
 
-Authentication happens against the operator's identity provider (SSO/OIDC)
-with MFA support, so leavers are locked out centrally. Continuous
-authentication is a future enhancement. Externally shared documents require a
+Strata has built-in accounts, so it works without an identity provider.
+Operators can connect their own (SSO/OIDC) with MFA support, so leavers are
+locked out centrally. Continuous authentication is a future enhancement. Externally shared documents require a
 login when they are protection-worthy (DELIVER-04).
 
 ## ACCESS-12 — Performance · `must`

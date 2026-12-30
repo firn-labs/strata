@@ -10,7 +10,8 @@
 
 use std::sync::Arc;
 
-use strata_workflow::{AppState, SERVICE, app};
+use anyhow::Context;
+use strata_workflow::{AppState, MIGRATOR, SCHEMA, SERVICE, app};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -20,11 +21,18 @@ async fn main() -> anyhow::Result<()> {
         )
         .init();
 
-    let app = app(Arc::new(AppState::new()));
+    let database_url = std::env::var("DATABASE_URL")
+        .context("DATABASE_URL must be set, e.g. postgres://strata:password@localhost/strata")?;
+    let pool = strata_db::connect(&database_url, SCHEMA, &MIGRATOR)
+        .await
+        .context("cannot open the database")?;
+    let app = app(Arc::new(AppState::new(pool)));
 
     let addr = std::env::var("STRATA_WORKFLOW_ADDR").unwrap_or_else(|_| "0.0.0.0:8081".into());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!(%addr, "{SERVICE} listening");
-    axum::serve(listener, app).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(strata_db::shutdown_requested())
+        .await?;
     Ok(())
 }

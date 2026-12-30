@@ -10,11 +10,12 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use strata_server::{AppState, app};
 use tower::ServiceExt;
 
-fn server() -> Router {
-    app(Arc::new(AppState::new()))
+fn server(pool: PgPool) -> Router {
+    app(Arc::new(AppState::new(pool)))
 }
 
 /// Send one request as `user` (with optional comma-separated groups) and
@@ -81,9 +82,9 @@ async fn transition(
     .await
 }
 
-#[tokio::test]
-async fn documents_start_as_drafts_owned_by_their_creator() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn documents_start_as_drafts_owned_by_their_creator(pool: PgPool) {
+    let server = server(pool);
     let doc = create_document(&server, "alice", "Q3 report").await;
 
     assert_eq!(doc["status"], "draft");
@@ -92,17 +93,17 @@ async fn documents_start_as_drafts_owned_by_their_creator() {
     assert_eq!(doc["history"], json!([]));
 }
 
-#[tokio::test]
-async fn requests_without_identity_are_rejected() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn requests_without_identity_are_rejected(pool: PgPool) {
+    let server = server(pool);
     let (status, body) = send(&server, "GET", "/documents", None, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(body["error"].as_str().unwrap().contains("x-strata-user"));
 }
 
-#[tokio::test]
-async fn a_document_walks_the_full_lifecycle_and_keeps_its_history() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn a_document_walks_the_full_lifecycle_and_keeps_its_history(pool: PgPool) {
+    let server = server(pool);
     let doc = create_document(&server, "alice", "contract").await;
     let id = doc["id"].as_str().unwrap().to_owned();
 
@@ -127,9 +128,9 @@ async fn a_document_walks_the_full_lifecycle_and_keeps_its_history() {
     assert!(history.iter().all(|h| h["by"] == "alice"));
 }
 
-#[tokio::test]
-async fn lifecycle_stages_cannot_be_skipped() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn lifecycle_stages_cannot_be_skipped(pool: PgPool) {
+    let server = server(pool);
     let doc = create_document(&server, "alice", "memo").await;
     let id = doc["id"].as_str().unwrap();
 
@@ -138,9 +139,9 @@ async fn lifecycle_stages_cannot_be_skipped() {
     assert!(body["error"].as_str().unwrap().contains("draft"));
 }
 
-#[tokio::test]
-async fn drafts_are_invisible_to_everyone_but_the_owner() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn drafts_are_invisible_to_everyone_but_the_owner(pool: PgPool) {
+    let server = server(pool);
     let doc = create_document(&server, "alice", "secret draft").await;
     let id = doc["id"].as_str().unwrap();
 
@@ -162,9 +163,9 @@ async fn drafts_are_invisible_to_everyone_but_the_owner() {
     assert_eq!(list.as_array().unwrap().len(), 1);
 }
 
-#[tokio::test]
-async fn only_the_owner_may_move_a_document_between_statuses() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn only_the_owner_may_move_a_document_between_statuses(pool: PgPool) {
+    let server = server(pool);
     let doc = create_document(&server, "alice", "shared doc").await;
     let id = doc["id"].as_str().unwrap();
     transition(&server, ("alice", ""), id, "in_use").await;
@@ -184,9 +185,9 @@ async fn only_the_owner_may_move_a_document_between_statuses() {
     assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
-#[tokio::test]
-async fn listing_filters_by_status() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn listing_filters_by_status(pool: PgPool) {
+    let server = server(pool);
     let draft = create_document(&server, "alice", "still writing").await;
     let active = create_document(&server, "alice", "in circulation").await;
     let active_id = active["id"].as_str().unwrap();
@@ -215,9 +216,9 @@ async fn listing_filters_by_status() {
     assert_eq!(list[0]["id"], active["id"]);
 }
 
-#[tokio::test]
-async fn permissions_are_reassignable_per_status_via_the_api() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn permissions_are_reassignable_per_status_via_the_api(pool: PgPool) {
+    let server = server(pool);
     let doc = create_document(&server, "alice", "records file").await;
     let id = doc["id"].as_str().unwrap();
     transition(&server, ("alice", ""), id, "in_use").await;
@@ -254,9 +255,9 @@ async fn permissions_are_reassignable_per_status_via_the_api() {
     );
 }
 
-#[tokio::test]
-async fn status_changes_land_on_the_event_feed_in_order() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn status_changes_land_on_the_event_feed_in_order(pool: PgPool) {
+    let server = server(pool);
     let doc = create_document(&server, "alice", "audited doc").await;
     let id = doc["id"].as_str().unwrap();
     transition(&server, ("alice", ""), id, "in_use").await;

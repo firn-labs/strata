@@ -32,8 +32,25 @@ pub enum ApiError {
     )]
     ImportConflict(String),
 
+    #[error("text must not contain NUL characters")]
+    InvalidText,
+
+    /// Details go to the log, not to the caller.
+    #[error("the database could not complete the request")]
+    Database(sqlx::Error),
+
     #[error("{0}")]
     Unauthenticated(&'static str),
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(error: sqlx::Error) -> Self {
+        if strata_db::is_invalid_text(&error) {
+            return ApiError::InvalidText;
+        }
+        tracing::error!(%error, "database error");
+        ApiError::Database(error)
+    }
 }
 
 impl ApiError {
@@ -45,6 +62,8 @@ impl ApiError {
             ApiError::NotATrigger { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::InvalidImport(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::ImportConflict(_) => StatusCode::CONFLICT,
+            ApiError::InvalidText => StatusCode::BAD_REQUEST,
+            ApiError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
             ApiError::Unauthenticated(_) => StatusCode::UNAUTHORIZED,
         }
     }

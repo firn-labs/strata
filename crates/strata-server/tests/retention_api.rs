@@ -12,14 +12,15 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use sqlx::PgPool;
 use strata_server::{AppState, app};
 use tower::ServiceExt;
 
 const PAST: &str = "2000-01-01T00:00:00Z";
 const FUTURE: &str = "2099-01-01T00:00:00Z";
 
-fn server() -> Router {
-    app(Arc::new(AppState::new()))
+fn server(pool: PgPool) -> Router {
+    app(Arc::new(AppState::new(pool)))
 }
 
 /// Send one request as `user` (with optional comma-separated groups) and
@@ -109,9 +110,9 @@ async fn set_deadline(
     .await
 }
 
-#[tokio::test]
-async fn deadlines_cannot_be_set_before_archive_time() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn deadlines_cannot_be_set_before_archive_time(pool: PgPool) {
+    let server = server(pool);
     let id = create_document(&server, "alice", json!({ "title": "contract" })).await;
 
     // Draft and in-use: too early — the retention clock starts at archiving.
@@ -131,9 +132,9 @@ async fn deadlines_cannot_be_set_before_archive_time() {
     assert_eq!(doc["retention"]["set_by"], "alice");
 }
 
-#[tokio::test]
-async fn deletion_is_blocked_until_the_deadline_and_certified_after() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn deletion_is_blocked_until_the_deadline_and_certified_after(pool: PgPool) {
+    let server = server(pool);
     let id = create_document(&server, "alice", json!({ "title": "tax records" })).await;
     advance(&server, "alice", &id, "archived").await;
     set_deadline(&server, "alice", &id, FUTURE).await;
@@ -190,9 +191,9 @@ async fn deletion_is_blocked_until_the_deadline_and_certified_after() {
     assert_eq!(history[0]["id"], certificate["id"]);
 }
 
-#[tokio::test]
-async fn archiving_applies_the_standard_deadline_from_the_retention_plan() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn archiving_applies_the_standard_deadline_from_the_retention_plan(pool: PgPool) {
+    let server = server(pool);
 
     // Standard deadlines per document type and team (PRESERVE-06): the
     // type+team rule is more specific than the type-only rule and wins.
@@ -256,9 +257,9 @@ async fn archiving_applies_the_standard_deadline_from_the_retention_plan() {
     assert_eq!(unruled_doc["retention"], Value::Null);
 }
 
-#[tokio::test]
-async fn explicit_deadlines_survive_reactivation_and_are_not_overwritten_by_the_plan() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn explicit_deadlines_survive_reactivation_and_are_not_overwritten_by_the_plan(pool: PgPool) {
+    let server = server(pool);
     send(
         &server,
         "PUT",
@@ -301,9 +302,9 @@ async fn explicit_deadlines_survive_reactivation_and_are_not_overwritten_by_the_
     );
 }
 
-#[tokio::test]
-async fn the_sweep_deletes_or_notifies_per_document_class() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn the_sweep_deletes_or_notifies_per_document_class(pool: PgPool) {
+    let server = server(pool);
     send(
         &server,
         "PUT",
@@ -410,9 +411,9 @@ async fn the_sweep_deletes_or_notifies_per_document_class() {
     assert_eq!(history[0]["document"], log);
 }
 
-#[tokio::test]
-async fn expired_documents_without_a_plan_rule_are_notified_never_auto_deleted() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn expired_documents_without_a_plan_rule_are_notified_never_auto_deleted(pool: PgPool) {
+    let server = server(pool);
     let id = create_document(&server, "alice", json!({ "title": "orphan" })).await;
     advance(&server, "alice", &id, "archived").await;
     set_deadline(&server, "alice", &id, PAST).await;
@@ -429,9 +430,9 @@ async fn expired_documents_without_a_plan_rule_are_notified_never_auto_deleted()
     assert_eq!(outcome["notified"][0]["document"], id.as_str());
 }
 
-#[tokio::test]
-async fn reactivated_documents_are_left_alone_by_the_sweep() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn reactivated_documents_are_left_alone_by_the_sweep(pool: PgPool) {
+    let server = server(pool);
     send(
         &server,
         "PUT",
@@ -465,9 +466,9 @@ async fn reactivated_documents_are_left_alone_by_the_sweep() {
     assert_eq!(outcome["notified"], json!([]));
 }
 
-#[tokio::test]
-async fn deletion_permissions_follow_the_status_policy() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn deletion_permissions_follow_the_status_policy(pool: PgPool) {
+    let server = server(pool);
     let id = create_document(&server, "alice", json!({ "title": "guarded" })).await;
     advance(&server, "alice", &id, "archived").await;
 
@@ -497,9 +498,9 @@ async fn deletion_permissions_follow_the_status_policy() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
-#[tokio::test]
-async fn deleting_a_document_purges_its_dossier_references() {
-    let server = server();
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn deleting_a_document_purges_its_dossier_references(pool: PgPool) {
+    let server = server(pool);
     let id = create_document(&server, "alice", json!({ "title": "filed doc" })).await;
     advance(&server, "alice", &id, "in_use").await;
 

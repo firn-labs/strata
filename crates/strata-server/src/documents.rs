@@ -1,10 +1,10 @@
 //! Document records and the lifecycle-status API (ACCESS-10).
 //!
-//! Records are metadata-only for now: content upload belongs to the capture
-//! pipeline and goes through `strata-storage` separately. What matters here
-//! is that every document carries a status, that transitions follow the
-//! lifecycle rules from `strata-common`, and that every applied transition
-//! is appended to the event feed the workflow engine will consume.
+//! Records describe documents; their content is stored and versioned in
+//! `content.rs`. What matters here is that every document carries a status,
+//! that transitions follow the lifecycle rules from `strata-common`, and
+//! that every applied transition is appended to the event feed the workflow
+//! engine will consume.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -13,15 +13,21 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use jiff::Timestamp;
+use jiff_sqlx::ToSqlx;
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::postgres::PgRow;
+use sqlx::types::Json as Jsonb;
+use sqlx::{PgConnection, Row};
 use strata_common::{
     Actor, BlobPlacement, ClassificationChange, Confidentiality, DocumentAction, DocumentId,
-    DocumentStatus, RetentionDeadline, RetentionSource, StatusChange, StatusChangedEvent,
+    DocumentStatus, RetentionDeadline, RetentionPlan, RetentionSource, StatusChange, StatusPolicy,
 };
+use strata_db::parse_enum;
 
-use crate::AppState;
 use crate::error::ApiError;
 use crate::identity::Principal;
+use crate::{AppState, audit, events, policy};
 
 /// A managed document, as stored and as returned by the API.
 #[derive(Debug, Clone, Serialize)]
@@ -48,8 +54,10 @@ pub struct DocumentRecord {
     /// Confidentiality tier (STORE-04 × CAPTURE-10) — what storage placement
     /// and at-rest encryption are derived from.
     pub classification: Confidentiality,
-    /// Where the document's content currently lives; `None` until content
-    /// is uploaded.
+    /// Number of the content version in force (STORE-11); `None` until
+    /// content is uploaded.
+    pub version: Option<i32>,
+    /// Where that version's content lives.
     pub content: Option<BlobPlacement>,
     /// Deletion deadline (PRESERVE-06): while set and in the future, the
     /// document cannot be deleted.
@@ -62,16 +70,71 @@ pub struct DocumentRecord {
     pub classification_history: Vec<ClassificationChange>,
 }
 
-/// Check `action` against the current policy, treating a denied `View` as
-/// "not found" so the API never confirms the existence of documents the
-/// caller may not see.
+/// `SELECT` for [`from_row`], with everything after `FROM` clause appended.
+macro_rules! select_documents {
+    ($($tail:literal)?) => {
+        concat!(
+            "SELECT d.*, v.created_by AS stored_by, v.created_at AS stored_at,
+                    b.backend, b.location, b.encrypted, b.size, b.sha256, b.content_type
+             FROM documents d
+             LEFT JOIN document_versions v ON v.document = d.id AND v.version = d.current_version
+             LEFT JOIN blobs b ON b.id = v.blob ",
+            $($tail)?
+        )
+    };
+}
+pub(crate) use select_documents;
+
+pub(crate) fn from_row(row: PgRow) -> Result<DocumentRecord, sqlx::Error> {
+    let time = |column: &str| -> Result<Timestamp, sqlx::Error> {
+        Ok(row.try_get::<jiff_sqlx::Timestamp, _>(column)?.to_jiff())
+    };
+    let version: Option<i32> = row.try_get("current_version")?;
+    let content = match version {
+        None => None,
+        Some(_) => Some(BlobPlacement {
+            backend: row.try_get("backend")?,
+            location: parse_enum(row.try_get("location")?)?,
+            encrypted: row.try_get("encrypted")?,
+            size: row.try_get::<i64, _>("size")?.unsigned_abs(),
+            sha256: row.try_get("sha256")?,
+            content_type: row.try_get("content_type")?,
+            stored_by: row.try_get("stored_by")?,
+            stored_at: time("stored_at")?,
+        }),
+    };
+    Ok(DocumentRecord {
+        id: DocumentId(row.try_get("id")?),
+        title: row.try_get("title")?,
+        owner: row.try_get("owner")?,
+        doc_type: row.try_get("doc_type")?,
+        team: row.try_get("team")?,
+        keywords: row.try_get("keywords")?,
+        metadata: row.try_get::<Jsonb<_>, _>("metadata")?.0,
+        folder: row.try_get("folder")?,
+        status: parse_enum(row.try_get("status")?)?,
+        classification: parse_enum(row.try_get("classification")?)?,
+        version,
+        content,
+        retention: row
+            .try_get::<Option<Jsonb<_>>, _>("retention")?
+            .map(|Jsonb(deadline)| deadline),
+        created_at: time("created_at")?,
+        updated_at: time("updated_at")?,
+        history: row.try_get::<Jsonb<_>, _>("history")?.0,
+        classification_history: row.try_get::<Jsonb<_>, _>("classification_history")?.0,
+    })
+}
+
+/// Check `action` against `policy`, treating a denied `View` as "not found"
+/// so the API never confirms the existence of documents the caller may not
+/// see.
 pub(crate) fn authorize(
-    state: &AppState,
+    policy: &StatusPolicy,
     record: &DocumentRecord,
     action: DocumentAction,
     actor: &Actor,
 ) -> Result<(), ApiError> {
-    let policy = state.policy.read().expect("policy lock poisoned");
     let is_owner = record.owner == actor.user;
 
     if !policy.allows(record.status, DocumentAction::View, actor, is_owner) {
@@ -83,6 +146,82 @@ pub(crate) fn authorize(
             status: record.status,
         });
     }
+    Ok(())
+}
+
+/// Load a document the caller may perform `action` on.
+pub(crate) async fn load_authorized(
+    conn: &mut PgConnection,
+    id: DocumentId,
+    action: DocumentAction,
+    actor: &Actor,
+) -> Result<DocumentRecord, ApiError> {
+    let record = sqlx::query(select_documents!("WHERE d.id = $1"))
+        .bind(id.0)
+        .try_map(from_row)
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(ApiError::DocumentNotFound(id))?;
+    authorize(&policy::current(conn).await?, &record, action, actor)?;
+    Ok(record)
+}
+
+/// Load a document and keep others from changing it until the surrounding
+/// transaction ends.
+pub(crate) async fn load_locked(
+    conn: &mut PgConnection,
+    id: DocumentId,
+) -> Result<DocumentRecord, ApiError> {
+    // Lock first, read second: the joined version must be the one in force
+    // once the lock is ours, not the one from before waiting for it.
+    sqlx::query("SELECT 1 FROM documents WHERE id = $1 FOR UPDATE")
+        .bind(id.0)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query(select_documents!("WHERE d.id = $1"))
+        .bind(id.0)
+        .try_map(from_row)
+        .fetch_optional(conn)
+        .await?
+        .ok_or(ApiError::DocumentNotFound(id))
+}
+
+/// [`load_locked`], for a caller who may perform `action`.
+pub(crate) async fn lock_authorized(
+    conn: &mut PgConnection,
+    id: DocumentId,
+    action: DocumentAction,
+    actor: &Actor,
+) -> Result<DocumentRecord, ApiError> {
+    let record = load_locked(&mut *conn, id).await?;
+    authorize(&policy::current(conn).await?, &record, action, actor)?;
+    Ok(record)
+}
+
+/// Write back every changeable field of a locked document. `version` and
+/// `content` belong to `content.rs` and are not touched.
+pub(crate) async fn save(conn: &mut PgConnection, record: &DocumentRecord) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE documents SET title = $2, doc_type = $3, team = $4, keywords = $5, metadata = $6,
+             folder = $7, status = $8, classification = $9, retention = $10, updated_at = $11,
+             history = $12, classification_history = $13
+         WHERE id = $1",
+    )
+    .bind(record.id.0)
+    .bind(&record.title)
+    .bind(&record.doc_type)
+    .bind(&record.team)
+    .bind(&record.keywords)
+    .bind(Jsonb(&record.metadata))
+    .bind(&record.folder)
+    .bind(record.status.to_string())
+    .bind(record.classification.to_string())
+    .bind(record.retention.as_ref().map(Jsonb))
+    .bind(record.updated_at.to_sqlx())
+    .bind(Jsonb(&record.history))
+    .bind(Jsonb(&record.classification_history))
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
@@ -129,7 +268,7 @@ pub async fn create(
 ) -> Result<(StatusCode, Json<DocumentRecord>), ApiError> {
     let folder = body.folder.as_deref().map(normalize_folder).transpose()?;
 
-    let now = Timestamp::now();
+    let now = strata_db::now();
     let record = DocumentRecord {
         id: DocumentId::new(),
         title: body.title,
@@ -141,6 +280,7 @@ pub async fn create(
         folder,
         status: DocumentStatus::Draft,
         classification: body.classification.unwrap_or(Confidentiality::Internal),
+        version: None,
         content: None,
         retention: None,
         created_at: now,
@@ -149,11 +289,29 @@ pub async fn create(
         classification_history: Vec::new(),
     };
 
-    state
-        .documents
-        .write()
-        .expect("documents lock poisoned")
-        .insert(record.id, record.clone());
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO documents (id, title, owner, doc_type, team, keywords, metadata, folder,
+             status, classification, created_at, updated_at, history, classification_history)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $11, '[]', '[]')",
+    )
+    .bind(record.id.0)
+    .bind(&record.title)
+    .bind(&record.owner)
+    .bind(&record.doc_type)
+    .bind(&record.team)
+    .bind(&record.keywords)
+    .bind(Jsonb(&record.metadata))
+    .bind(&record.folder)
+    .bind(record.status.to_string())
+    .bind(record.classification.to_string())
+    .bind(now.to_sqlx())
+    .execute(&mut *tx)
+    .await?;
+    let details = json!({ "title": record.title, "classification": record.classification });
+    let subject = Some(record.id.0);
+    audit::record(&mut tx, &record.owner, "document.created", subject, details).await?;
+    tx.commit().await?;
 
     Ok((StatusCode::CREATED, Json(record)))
 }
@@ -183,11 +341,9 @@ pub async fn update(
 ) -> Result<Json<DocumentRecord>, ApiError> {
     let folder = body.folder.as_deref().map(normalize_folder).transpose()?;
 
-    let mut documents = state.documents.write().expect("documents lock poisoned");
-    let record = documents
-        .get_mut(&id)
-        .ok_or(ApiError::DocumentNotFound(id))?;
-    authorize(&state, record, DocumentAction::Edit, &actor)?;
+    let mut tx = state.pool.begin().await?;
+    let mut record = lock_authorized(&mut tx, id, DocumentAction::Edit, &actor).await?;
+    let before = record.clone();
 
     if let Some(title) = body.title {
         record.title = title;
@@ -207,9 +363,41 @@ pub async fn update(
     if let Some(folder) = folder {
         record.folder = Some(folder);
     }
-    record.updated_at = Timestamp::now();
+    record.updated_at = strata_db::now();
 
-    Ok(Json(record.clone()))
+    save(&mut tx, &record).await?;
+    let details = changed_fields(&before, &record);
+    audit::record(
+        &mut tx,
+        &actor.user,
+        "document.updated",
+        Some(id.0),
+        details,
+    )
+    .await?;
+    tx.commit().await?;
+
+    Ok(Json(record))
+}
+
+/// The descriptive fields that differ, each with its old and new value.
+fn changed_fields(before: &DocumentRecord, after: &DocumentRecord) -> serde_json::Value {
+    let fields = |record: &DocumentRecord| {
+        [
+            ("title", json!(record.title)),
+            ("doc_type", json!(record.doc_type)),
+            ("team", json!(record.team)),
+            ("keywords", json!(record.keywords)),
+            ("metadata", json!(record.metadata)),
+            ("folder", json!(record.folder)),
+        ]
+    };
+    fields(before)
+        .into_iter()
+        .zip(fields(after))
+        .filter(|((_, old), (_, new))| old != new)
+        .map(|((name, old), (_, new))| (name.to_owned(), json!({ "from": old, "to": new })))
+        .collect()
 }
 
 #[derive(Debug, Deserialize)]
@@ -226,22 +414,22 @@ pub async fn list(
     State(state): State<Arc<AppState>>,
     Principal(actor): Principal,
     Query(query): Query<ListQuery>,
-) -> Json<Vec<DocumentRecord>> {
-    let documents = state.documents.read().expect("documents lock poisoned");
-    let policy = state.policy.read().expect("policy lock poisoned");
+) -> Result<Json<Vec<DocumentRecord>>, ApiError> {
+    let mut conn = state.pool.acquire().await?;
+    let policy: StatusPolicy = policy::current(&mut conn).await?;
+    let mut records = sqlx::query(select_documents!(
+        "WHERE $1::text IS NULL OR d.status = $1 ORDER BY d.created_at, d.id"
+    ))
+    .bind(query.status.map(|status| status.to_string()))
+    .try_map(from_row)
+    .fetch_all(&mut *conn)
+    .await?;
+    records.retain(|record| {
+        let is_owner = record.owner == actor.user;
+        policy.allows(record.status, DocumentAction::View, &actor, is_owner)
+    });
 
-    let mut visible: Vec<DocumentRecord> = documents
-        .values()
-        .filter(|record| query.status.is_none_or(|s| record.status == s))
-        .filter(|record| {
-            let is_owner = record.owner == actor.user;
-            policy.allows(record.status, DocumentAction::View, &actor, is_owner)
-        })
-        .cloned()
-        .collect();
-    visible.sort_by_key(|record| (record.created_at, record.id.0));
-
-    Json(visible)
+    Ok(Json(records))
 }
 
 /// `GET /documents/{id}` — one record, including its transition history.
@@ -250,10 +438,10 @@ pub async fn show(
     Principal(actor): Principal,
     Path(id): Path<DocumentId>,
 ) -> Result<Json<DocumentRecord>, ApiError> {
-    let documents = state.documents.read().expect("documents lock poisoned");
-    let record = documents.get(&id).ok_or(ApiError::DocumentNotFound(id))?;
-    authorize(&state, record, DocumentAction::View, &actor)?;
-    Ok(Json(record.clone()))
+    let mut conn = state.pool.acquire().await?;
+    let record = load_authorized(&mut conn, id, DocumentAction::View, &actor).await?;
+    audit::record_read(&mut conn, &actor.user, "document.read", &record, json!({})).await?;
+    Ok(Json(record))
 }
 
 /// Machine-readable text extracted from a document's content (CAPTURE-07).
@@ -283,21 +471,30 @@ pub async fn set_text(
     Path(id): Path<DocumentId>,
     Json(body): Json<SetText>,
 ) -> Result<Json<ExtractedText>, ApiError> {
-    let documents = state.documents.read().expect("documents lock poisoned");
-    let record = documents.get(&id).ok_or(ApiError::DocumentNotFound(id))?;
-    authorize(&state, record, DocumentAction::Edit, &actor)?;
-    drop(documents);
+    let mut tx = state.pool.begin().await?;
+    lock_authorized(&mut tx, id, DocumentAction::Edit, &actor).await?;
 
     let extracted = ExtractedText {
         text: body.text,
         extracted_by: actor.user,
-        extracted_at: Timestamp::now(),
+        extracted_at: strata_db::now(),
     };
-    state
-        .texts
-        .write()
-        .expect("texts lock poisoned")
-        .insert(id, extracted.clone());
+    sqlx::query(
+        "INSERT INTO document_texts (document, text, extracted_by, extracted_at)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (document) DO UPDATE SET text = EXCLUDED.text,
+             extracted_by = EXCLUDED.extracted_by, extracted_at = EXCLUDED.extracted_at",
+    )
+    .bind(id.0)
+    .bind(&extracted.text)
+    .bind(&extracted.extracted_by)
+    .bind(extracted.extracted_at.to_sqlx())
+    .execute(&mut *tx)
+    .await?;
+    let details = json!({ "characters": extracted.text.chars().count() });
+    let by = &extracted.extracted_by;
+    audit::record(&mut tx, by, "text.stored", Some(id.0), details).await?;
+    tx.commit().await?;
 
     Ok(Json(extracted))
 }
@@ -308,13 +505,25 @@ pub async fn get_text(
     Principal(actor): Principal,
     Path(id): Path<DocumentId>,
 ) -> Result<Json<ExtractedText>, ApiError> {
-    let documents = state.documents.read().expect("documents lock poisoned");
-    let record = documents.get(&id).ok_or(ApiError::DocumentNotFound(id))?;
-    authorize(&state, record, DocumentAction::View, &actor)?;
+    let mut conn = state.pool.acquire().await?;
+    let record = load_authorized(&mut conn, id, DocumentAction::View, &actor).await?;
 
-    let texts = state.texts.read().expect("texts lock poisoned");
-    let extracted = texts.get(&id).ok_or(ApiError::NoExtractedText(id))?;
-    Ok(Json(extracted.clone()))
+    let extracted = sqlx::query("SELECT * FROM document_texts WHERE document = $1")
+        .bind(id.0)
+        .try_map(|row: PgRow| {
+            Ok(ExtractedText {
+                text: row.try_get("text")?,
+                extracted_by: row.try_get("extracted_by")?,
+                extracted_at: row
+                    .try_get::<jiff_sqlx::Timestamp, _>("extracted_at")?
+                    .to_jiff(),
+            })
+        })
+        .fetch_optional(&mut *conn)
+        .await?
+        .ok_or(ApiError::NoExtractedText(id))?;
+    audit::record_read(&mut conn, &actor.user, "text.read", &record, json!({})).await?;
+    Ok(Json(extracted))
 }
 
 #[derive(Debug, Deserialize)]
@@ -336,12 +545,8 @@ pub async fn change_status(
     Path(id): Path<DocumentId>,
     Json(body): Json<TransitionRequest>,
 ) -> Result<Json<DocumentRecord>, ApiError> {
-    let mut documents = state.documents.write().expect("documents lock poisoned");
-    let record = documents
-        .get_mut(&id)
-        .ok_or(ApiError::DocumentNotFound(id))?;
-
-    authorize(&state, record, DocumentAction::ChangeStatus, &actor)?;
+    let mut tx = state.pool.begin().await?;
+    let mut record = lock_authorized(&mut tx, id, DocumentAction::ChangeStatus, &actor).await?;
 
     if !record.status.can_transition_to(body.to) {
         return Err(ApiError::InvalidTransition {
@@ -350,7 +555,7 @@ pub async fn change_status(
         });
     }
 
-    let now = Timestamp::now();
+    let now = strata_db::now();
     let change = StatusChange {
         from: record.status,
         to: body.to,
@@ -368,10 +573,7 @@ pub async fn change_status(
     // already-set deadline — explicit, or from an earlier archiving before a
     // reactivation round-trip — is never overwritten here.
     if record.status == DocumentStatus::Archived && record.retention.is_none() {
-        let plan = state
-            .retention_plan
-            .read()
-            .expect("retention plan lock poisoned");
+        let plan: RetentionPlan = policy::current(&mut tx).await?;
         if let Some(rule) = plan.applicable_rule(record.doc_type.as_deref(), record.team.as_deref())
         {
             record.retention = Some(RetentionDeadline {
@@ -383,16 +585,12 @@ pub async fn change_status(
         }
     }
 
-    let mut events = state.events.write().expect("events lock poisoned");
-    let seq = events.len() as u64 + 1;
-    events.push(StatusChangedEvent {
-        seq,
-        document: record.id,
-        from: change.from,
-        to: change.to,
-        by: change.by,
-        at: change.at,
-    });
+    save(&mut tx, &record).await?;
+    let details = json!(change);
+    audit::record(&mut tx, &actor.user, "status.changed", Some(id.0), details).await?;
+    // Last, because it makes other status changes wait until we commit.
+    events::append(&mut tx, id, &change).await?;
+    tx.commit().await?;
 
-    Ok(Json(record.clone()))
+    Ok(Json(record))
 }

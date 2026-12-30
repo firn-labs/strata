@@ -13,11 +13,13 @@ use axum::http::StatusCode;
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sqlx::types::Json as Jsonb;
 
 use crate::AppState;
 use crate::engine::{self, RunId, RunRecord, RunStatus};
 use crate::error::ApiError;
 use crate::flow::{FlowId, NodeKind};
+use crate::flows;
 use crate::identity::Principal;
 
 #[derive(Debug, Deserialize)]
@@ -67,13 +69,7 @@ pub async fn trigger(
     Path(flow_id): Path<FlowId>,
     Json(request): Json<TriggerRequest>,
 ) -> Result<(StatusCode, Json<RunRecord>), ApiError> {
-    let flow = {
-        let flows = state.flows.read().expect("flows lock poisoned");
-        flows
-            .get(&flow_id)
-            .cloned()
-            .ok_or(ApiError::FlowNotFound(flow_id))?
-    };
+    let flow = flows::find(&state.pool, flow_id).await?;
 
     let node = flow
         .node(&request.trigger)
@@ -90,8 +86,13 @@ pub async fn trigger(
 
     let run = engine::execute(&flow, &request.trigger, request.input, &actor.user);
 
-    let mut runs = state.runs.write().expect("runs lock poisoned");
-    runs.push(run.clone());
+    sqlx::query("INSERT INTO runs (id, flow, status, record) VALUES ($1, $2, $3, $4)")
+        .bind(run.id.0)
+        .bind(run.flow.0)
+        .bind(run.status.to_string())
+        .bind(Jsonb(&run))
+        .execute(&state.pool)
+        .await?;
     Ok((StatusCode::CREATED, Json(run)))
 }
 
@@ -109,20 +110,18 @@ pub async fn list_for_flow(
     Path(flow_id): Path<FlowId>,
     Query(query): Query<RunsQuery>,
 ) -> Result<Json<Vec<RunSummary>>, ApiError> {
-    {
-        let flows = state.flows.read().expect("flows lock poisoned");
-        if !flows.contains_key(&flow_id) {
-            return Err(ApiError::FlowNotFound(flow_id));
-        }
-    }
-    let runs = state.runs.read().expect("runs lock poisoned");
-    let summaries = runs
-        .iter()
-        .filter(|run| run.flow == flow_id)
-        .filter(|run| query.status.is_none_or(|status| run.status == status))
-        .map(RunSummary::from)
-        .collect();
-    Ok(Json(summaries))
+    flows::find(&state.pool, flow_id).await?;
+    let runs: Vec<Jsonb<RunRecord>> = sqlx::query_scalar(
+        "SELECT record FROM runs
+         WHERE flow = $1 AND ($2::text IS NULL OR status = $2) ORDER BY seq",
+    )
+    .bind(flow_id.0)
+    .bind(query.status.map(|status| status.to_string()))
+    .fetch_all(&state.pool)
+    .await?;
+    Ok(Json(
+        runs.iter().map(|run| RunSummary::from(&run.0)).collect(),
+    ))
 }
 
 /// `GET /runs/{id}` — the complete step-by-step trace of one run.
@@ -131,10 +130,10 @@ pub async fn show(
     Principal(_actor): Principal,
     Path(id): Path<RunId>,
 ) -> Result<Json<RunRecord>, ApiError> {
-    let runs = state.runs.read().expect("runs lock poisoned");
-    runs.iter()
-        .find(|run| run.id == id)
-        .cloned()
-        .map(Json)
+    sqlx::query_scalar("SELECT record FROM runs WHERE id = $1")
+        .bind(id.0)
+        .fetch_optional(&state.pool)
+        .await?
+        .map(|Jsonb(run)| Json(run))
         .ok_or(ApiError::RunNotFound(id))
 }

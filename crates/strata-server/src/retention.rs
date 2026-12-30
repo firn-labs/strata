@@ -22,60 +22,25 @@ use axum::Json;
 use axum::extract::{Path, State};
 use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use sqlx::PgConnection;
+use sqlx::types::Json as Jsonb;
 use strata_common::{
     CertificateId, DeletionCertificate, DeletionTrigger, DocumentAction, DocumentId,
-    DocumentStatus, EntryReference, ExpiryAction, RetentionDeadline, RetentionNotification,
-    RetentionPlan, RetentionSource,
+    DocumentStatus, ExpiryAction, RetentionDeadline, RetentionNotification, RetentionPlan,
+    RetentionSource, StatusPolicy,
 };
 
-use crate::AppState;
-use crate::documents::{DocumentRecord, authorize};
+use crate::documents::{self, DocumentRecord, authorize};
 use crate::error::ApiError;
 use crate::identity::Principal;
+use crate::{AppState, audit, content, placement, policy};
 
 /// A standard deadline of `days` retention, counted from `start`.
 pub(crate) fn deadline_from(start: Timestamp, days: u32) -> Timestamp {
     start
         .checked_add(SignedDuration::from_hours(i64::from(days) * 24))
         .unwrap_or(Timestamp::MAX)
-}
-
-fn expired(record: &DocumentRecord, now: Timestamp) -> bool {
-    record
-        .retention
-        .as_ref()
-        .is_some_and(|deadline| deadline.delete_after <= now)
-}
-
-/// `GET /retention/plan` — the retention plan currently in force.
-pub async fn plan_show(
-    State(state): State<Arc<AppState>>,
-    Principal(_actor): Principal,
-) -> Json<RetentionPlan> {
-    Json(
-        state
-            .retention_plan
-            .read()
-            .expect("retention plan lock poisoned")
-            .clone(),
-    )
-}
-
-/// `PUT /retention/plan` — replace the plan; takes effect immediately.
-///
-/// Any authenticated caller may do this for now, like the status policy;
-/// restricting it to administrators comes with real roles (ACCESS-09).
-pub async fn plan_replace(
-    State(state): State<Arc<AppState>>,
-    Principal(actor): Principal,
-    Json(plan): Json<RetentionPlan>,
-) -> Json<RetentionPlan> {
-    tracing::info!(by = %actor.user, rules = plan.rules.len(), "retention plan replaced");
-    *state
-        .retention_plan
-        .write()
-        .expect("retention plan lock poisoned") = plan.clone();
-    Json(plan)
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,16 +59,15 @@ pub async fn set_deadline(
     Path(id): Path<DocumentId>,
     Json(body): Json<SetDeadline>,
 ) -> Result<Json<DocumentRecord>, ApiError> {
-    let mut documents = state.documents.write().expect("documents lock poisoned");
-    let record = documents
-        .get_mut(&id)
-        .ok_or(ApiError::DocumentNotFound(id))?;
+    let mut tx = state.pool.begin().await?;
+    let mut record = documents::load_locked(&mut tx, id).await?;
+    let policy: StatusPolicy = policy::current(&mut tx).await?;
 
     // Existence masking first (a caller who may not view gets 404), then the
     // lifecycle invariant: the retention clock starts at archiving, so this
     // is a 409 even for callers a policy would otherwise permit — the rule is
     // PRESERVE-06's, not the policy's. The permission check comes last.
-    authorize(&state, record, DocumentAction::View, &actor)?;
+    authorize(&policy, &record, DocumentAction::View, &actor)?;
     if !matches!(
         record.status,
         DocumentStatus::Archived | DocumentStatus::Deletable
@@ -112,42 +76,60 @@ pub async fn set_deadline(
             status: record.status,
         });
     }
-    authorize(&state, record, DocumentAction::SetRetention, &actor)?;
+    authorize(&policy, &record, DocumentAction::SetRetention, &actor)?;
 
-    let now = Timestamp::now();
+    let now = strata_db::now();
+    let previous = record.retention.take();
     record.retention = Some(RetentionDeadline {
         delete_after: body.delete_after,
         source: RetentionSource::Explicit,
-        set_by: actor.user,
+        set_by: actor.user.clone(),
         set_at: now,
     });
     record.updated_at = now;
+    documents::save(&mut tx, &record).await?;
+    let details = json!({ "from": previous, "to": record.retention });
+    audit::record(&mut tx, &actor.user, "retention.set", Some(id.0), details).await?;
+    tx.commit().await?;
 
-    Ok(Json(record.clone()))
+    Ok(Json(record))
 }
 
-/// Remove `record` for good: purge dossier entries referencing it, issue the
-/// deletion certificate, and append it to the deletion history (PRESERVE-08).
+/// Destroy a locked document for good: its bytes, its record with
+/// everything attached to it (versions, extracted text, dossier references),
+/// and issue the certificate into the deletion history (PRESERVE-08).
 ///
-/// Callers must have removed the record from the documents map already —
-/// this function only handles the consequences.
-fn record_deletion(
+/// Bytes first, certificate second: a failing storage medium leaves the
+/// record intact and this returns an error — no certificate may claim a
+/// deletion whose blobs still exist. Trying again picks up where it failed.
+async fn destroy(
     state: &AppState,
+    conn: &mut PgConnection,
     record: DocumentRecord,
     deleted_by: String,
     trigger: DeletionTrigger,
     now: Timestamp,
-) -> DeletionCertificate {
-    // A deletion obligation extends to the file: dossiers must not keep
-    // dangling references to a destroyed document (STORE-09 references are
-    // pointers, not copies — nothing to preserve once the target is gone).
-    let mut dossiers = state.dossiers.write().expect("dossiers lock poisoned");
-    for dossier in dossiers.values_mut() {
-        dossier
-            .entries
-            .retain(|entry| entry.reference != EntryReference::Document(record.id));
+) -> Result<DeletionCertificate, ApiError> {
+    let blobs = content::blobs_of(&mut *conn, record.id).await?;
+    for blob in &blobs {
+        placement::destroy(state, blob).await?;
     }
-    drop(dossiers);
+
+    let versions: i64 =
+        sqlx::query_scalar("SELECT COUNT(*) FROM document_versions WHERE document = $1")
+            .bind(record.id.0)
+            .fetch_one(&mut *conn)
+            .await?;
+    // Everything else about the document hangs off this row by cascade.
+    sqlx::query("DELETE FROM documents WHERE id = $1")
+        .bind(record.id.0)
+        .execute(&mut *conn)
+        .await?;
+    let blob_ids: Vec<_> = blobs.iter().map(|blob| blob.id.0).collect();
+    sqlx::query("DELETE FROM blobs WHERE id = ANY($1)")
+        .bind(blob_ids)
+        .execute(&mut *conn)
+        .await?;
 
     let certificate = DeletionCertificate {
         id: CertificateId::new(),
@@ -160,14 +142,18 @@ fn record_deletion(
         deleted_at: now,
         deleted_by,
         trigger,
+        versions,
     };
-
-    state
-        .deletions
-        .write()
-        .expect("deletions lock poisoned")
-        .push(certificate.clone());
-    certificate
+    sqlx::query("INSERT INTO deletions (document, certificate) VALUES ($1, $2)")
+        .bind(certificate.document.0)
+        .bind(Jsonb(&certificate))
+        .execute(&mut *conn)
+        .await?;
+    let details = json!({ "certificate": certificate.id, "trigger": trigger });
+    let subject = Some(certificate.document.0);
+    let by = &certificate.deleted_by;
+    audit::record(conn, by, "document.deleted", subject, details).await?;
+    Ok(certificate)
 }
 
 /// `DELETE /documents/{id}` — destroy a document, deadline permitting.
@@ -181,16 +167,11 @@ pub async fn delete_document(
     Principal(actor): Principal,
     Path(id): Path<DocumentId>,
 ) -> Result<Json<DeletionCertificate>, ApiError> {
-    let now = Timestamp::now();
-
-    // Authorize and snapshot under the lock, destroy the blob without it
-    // (storage I/O must not happen under the state lock).
-    let content = {
-        let documents = state.documents.read().expect("documents lock poisoned");
-        let record = documents.get(&id).ok_or(ApiError::DocumentNotFound(id))?;
-
-        authorize(&state, record, DocumentAction::Delete, &actor)?;
-
+    crate::uninterrupted(async move {
+        let now = strata_db::now();
+        let mut tx = state.pool.begin().await?;
+        let record =
+            documents::lock_authorized(&mut tx, id, DocumentAction::Delete, &actor).await?;
         if let Some(deadline) = &record.retention
             && deadline.delete_after > now
         {
@@ -199,24 +180,12 @@ pub async fn delete_document(
                 until: deadline.delete_after,
             });
         }
-        record.content.clone()
-    };
-
-    // Bytes first, certificate second: a failing storage medium leaves the
-    // record intact and the request errors — no certificate may claim a
-    // deletion whose blob still exists (PRESERVE-08).
-    if let Some(placement) = &content {
-        crate::placement::destroy_blob(&state, id, placement).await?;
-    }
-
-    let mut documents = state.documents.write().expect("documents lock poisoned");
-    let record = documents
-        .remove(&id)
-        .ok_or(ApiError::DocumentNotFound(id))?;
-    drop(documents);
-
-    let certificate = record_deletion(&state, record, actor.user, DeletionTrigger::Manual, now);
-    Ok(Json(certificate))
+        let trigger = DeletionTrigger::Manual;
+        let certificate = destroy(&state, &mut tx, record, actor.user, trigger, now).await?;
+        tx.commit().await?;
+        Ok(Json(certificate))
+    })
+    .await
 }
 
 /// What one sweep run did (PRESERVE-07).
@@ -243,101 +212,105 @@ pub struct SweepOutcome {
 pub async fn sweep(
     State(state): State<Arc<AppState>>,
     Principal(actor): Principal,
-) -> Json<SweepOutcome> {
-    let now = Timestamp::now();
-    let mut outcome = SweepOutcome {
-        deleted: Vec::new(),
-        notified: Vec::new(),
+) -> Result<Json<SweepOutcome>, ApiError> {
+    crate::uninterrupted(async move {
+        let mut outcome = SweepOutcome {
+            deleted: Vec::new(),
+            notified: Vec::new(),
+        };
+        let candidates: Vec<uuid::Uuid> = sqlx::query_scalar(
+            "SELECT id FROM documents
+             WHERE retention IS NOT NULL AND status IN ('archived', 'deletable')
+             ORDER BY created_at, id",
+        )
+        .fetch_all(&state.pool)
+        .await?;
+
+        for id in candidates {
+            // One transaction each: a document that cannot be destroyed now
+            // must not undo the others. It stays, and the next sweep retries.
+            if let Err(error) = expire(&state, &actor.user, DocumentId(id), &mut outcome).await {
+                tracing::error!(%id, %error, "sweep could not act on an expired document");
+            }
+        }
+
+        if !outcome.deleted.is_empty() || !outcome.notified.is_empty() {
+            tracing::info!(
+                by = %actor.user,
+                deleted = outcome.deleted.len(),
+                notified = outcome.notified.len(),
+                "retention sweep acted on expired deadlines"
+            );
+        }
+        Ok(Json(outcome))
+    })
+    .await
+}
+
+/// Do what the plan says about one document, if its deadline has passed.
+async fn expire(
+    state: &AppState,
+    actor: &str,
+    id: DocumentId,
+    outcome: &mut SweepOutcome,
+) -> Result<(), ApiError> {
+    let now = strata_db::now();
+    let mut tx = state.pool.begin().await?;
+    // Checked again under the lock; it may have changed or gone since.
+    let record = match documents::load_locked(&mut tx, id).await {
+        Err(ApiError::DocumentNotFound(_)) => return Ok(()),
+        loaded => loaded?,
     };
+    let archived = matches!(
+        record.status,
+        DocumentStatus::Archived | DocumentStatus::Deletable
+    );
+    let Some(deadline) = record.retention.as_ref().filter(|d| d.delete_after <= now) else {
+        return Ok(());
+    };
+    if !archived {
+        return Ok(());
+    }
 
-    // Scoped so the state lock is provably released before the blob
-    // deletions below (storage I/O must not happen under it).
-    let mut to_delete = Vec::new();
-    {
-        let mut documents = state.documents.write().expect("documents lock poisoned");
-        let plan = state
-            .retention_plan
-            .read()
-            .expect("retention plan lock poisoned")
-            .clone();
-
-        let due: Vec<DocumentId> = documents
-            .values()
-            .filter(|record| {
-                matches!(
-                    record.status,
-                    DocumentStatus::Archived | DocumentStatus::Deletable
-                ) && expired(record, now)
-            })
-            .map(|record| record.id)
-            .collect();
-
-        for id in due {
-            let record = &documents[&id];
-            let action = plan
-                .applicable_rule(record.doc_type.as_deref(), record.team.as_deref())
-                .map(|rule| rule.on_expiry)
-                .unwrap_or(ExpiryAction::NotifyResponsible);
-
-            match action {
-                ExpiryAction::AutoDelete => {
-                    to_delete.push(documents.remove(&id).expect("id came from this map"));
-                }
-                ExpiryAction::NotifyResponsible => {
-                    let mut notifications = state
-                        .notifications
-                        .write()
-                        .expect("notifications lock poisoned");
-                    if notifications.iter().all(|n| n.document != id) {
-                        let notification = RetentionNotification {
-                            document: id,
-                            title: record.title.clone(),
-                            responsible: record.owner.clone(),
-                            delete_after: record
-                                .retention
-                                .as_ref()
-                                .expect("expired() implies a deadline")
-                                .delete_after,
-                            created_at: now,
-                        };
-                        notifications.push(notification.clone());
-                        outcome.notified.push(notification);
-                    }
-                }
+    let plan: RetentionPlan = policy::current(&mut tx).await?;
+    let action = plan
+        .applicable_rule(record.doc_type.as_deref(), record.team.as_deref())
+        .map(|rule| rule.on_expiry)
+        .unwrap_or(ExpiryAction::NotifyResponsible);
+    match action {
+        ExpiryAction::AutoDelete => {
+            let trigger = DeletionTrigger::RetentionExpiry;
+            let by = actor.to_owned();
+            let certificate = destroy(state, &mut tx, record, by, trigger, now).await?;
+            tx.commit().await?;
+            outcome.deleted.push(certificate);
+        }
+        ExpiryAction::NotifyResponsible => {
+            let notification = RetentionNotification {
+                document: id,
+                title: record.title.clone(),
+                responsible: record.owner.clone(),
+                delete_after: deadline.delete_after,
+                created_at: now,
+            };
+            let added = sqlx::query(
+                "INSERT INTO retention_notifications (document, notification) VALUES ($1, $2)
+                 ON CONFLICT (document) DO NOTHING",
+            )
+            .bind(id.0)
+            .bind(Jsonb(&notification))
+            .execute(&mut *tx)
+            .await?
+            .rows_affected();
+            if added > 0 {
+                let details = json!({ "responsible": notification.responsible });
+                audit::record(&mut tx, actor, "retention.notified", Some(id.0), details).await?;
+                tx.commit().await?;
+                outcome.notified.push(notification);
             }
         }
     }
-
-    for record in to_delete {
-        // The sweep runs unattended: a blob whose medium errors is logged
-        // and the metadata deletion proceeds — the next sweep cannot retry
-        // (the record is gone), so the log line is the operator's signal to
-        // clean the backend up manually.
-        if let Some(placement) = &record.content
-            && let Err(error) = crate::placement::destroy_blob(&state, record.id, placement).await
-        {
-            tracing::error!(id = %record.id, %error, "sweep could not destroy blob");
-        }
-
-        let certificate = record_deletion(
-            &state,
-            record,
-            actor.user.clone(),
-            DeletionTrigger::RetentionExpiry,
-            now,
-        );
-        outcome.deleted.push(certificate);
-    }
-
-    if !outcome.deleted.is_empty() || !outcome.notified.is_empty() {
-        tracing::info!(
-            by = %actor.user,
-            deleted = outcome.deleted.len(),
-            notified = outcome.notified.len(),
-            "retention sweep acted on expired deadlines"
-        );
-    }
-    Json(outcome)
+    Ok(())
 }
 
 /// `GET /retention/deletions` — the deletion history: every certificate ever
@@ -345,14 +318,11 @@ pub async fn sweep(
 pub async fn deletions_list(
     State(state): State<Arc<AppState>>,
     Principal(_actor): Principal,
-) -> Json<Vec<DeletionCertificate>> {
-    Json(
-        state
-            .deletions
-            .read()
-            .expect("deletions lock poisoned")
-            .clone(),
-    )
+) -> Result<Json<Vec<Jsonb<DeletionCertificate>>>, ApiError> {
+    let certificates = sqlx::query_scalar("SELECT certificate FROM deletions ORDER BY seq")
+        .fetch_all(&state.pool)
+        .await?;
+    Ok(Json(certificates))
 }
 
 /// `GET /retention/notifications` — expiry notifications issued so far,
@@ -360,12 +330,10 @@ pub async fn deletions_list(
 pub async fn notifications_list(
     State(state): State<Arc<AppState>>,
     Principal(_actor): Principal,
-) -> Json<Vec<RetentionNotification>> {
-    Json(
-        state
-            .notifications
-            .read()
-            .expect("notifications lock poisoned")
-            .clone(),
-    )
+) -> Result<Json<Vec<Jsonb<RetentionNotification>>>, ApiError> {
+    let notifications =
+        sqlx::query_scalar("SELECT notification FROM retention_notifications ORDER BY seq")
+            .fetch_all(&state.pool)
+            .await?;
+    Ok(Json(notifications))
 }
