@@ -97,12 +97,13 @@ impl Condition {
         self.field.is_some()
     }
 
-    /// Whether the condition holds, and the comparison in words for the log.
+    /// Whether the condition holds, the comparison in words for the log, and
+    /// the value that was looked at.
     pub fn decide(
         &self,
         document: Option<&Document>,
         input: &Value,
-    ) -> Result<(bool, String), String> {
+    ) -> Result<(bool, String, Option<Value>), String> {
         let (name, actual) = match (&self.field, &self.input) {
             (Some(field), _) => {
                 let value = document.and_then(|document| document.field(field));
@@ -121,7 +122,7 @@ impl Condition {
                 Some(value) => format!("{name} is {value}"),
                 None => format!("{name} is not there"),
             };
-            return Ok((actual.is_some(), reason));
+            return Ok((actual.is_some(), reason, actual));
         }
         // Not simply "false": an invoice without an amount must not pass for
         // a small one.
@@ -150,7 +151,7 @@ impl Condition {
             }
         };
         let reason = format!("{name} = {actual} {} {}", self.operator.name(), self.value);
-        Ok((holds, reason))
+        Ok((holds, reason, Some(actual)))
     }
 }
 
@@ -242,7 +243,7 @@ mod tests {
     fn decide(config: Value) -> Result<bool, String> {
         Condition::read(config)?
             .decide(Some(&document()), &json!({ "count": 3 }))
-            .map(|(holds, _)| holds)
+            .map(|(holds, ..)| holds)
     }
 
     #[test]

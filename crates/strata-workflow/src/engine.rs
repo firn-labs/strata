@@ -108,7 +108,13 @@ pub enum StepOutcome {
         detail: Option<String>,
     },
     /// A condition node evaluated its expression and chose a branch.
-    Decided { branch: String, reason: String },
+    Decided {
+        branch: String,
+        reason: String,
+        /// The value it looked at, if there was one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        actual: Option<Value>,
+    },
     /// Somebody decided.
     Answered {
         branch: String,
@@ -337,11 +343,16 @@ async fn perform(state: &AppState, run: &Claimed, node: &FlowNode) -> Result<Nex
                 ),
                 false => None,
             };
-            let (holds, reason) = condition
+            let (holds, reason, actual) = condition
                 .decide(document.as_ref(), &run.input)
                 .map_err(Failure::Refused)?;
             let branch = holds.to_string();
-            Next::Go(StepOutcome::Decided { branch, reason }, None)
+            let outcome = StepOutcome::Decided {
+                branch,
+                reason,
+                actual,
+            };
+            Next::Go(outcome, None)
         }
         NodeConfig::Step(action) => {
             let document = match action.needs_document() {
@@ -724,6 +735,7 @@ mod tests {
         StepOutcome::Decided {
             branch: branch.into(),
             reason: String::new(),
+            actual: None,
         }
     }
 

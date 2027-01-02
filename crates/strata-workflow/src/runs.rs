@@ -13,7 +13,7 @@ use jiff_sqlx::ToSqlx;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgConnection;
-use strata_common::DocumentId;
+use strata_common::{DocumentId, Trustee};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -74,6 +74,8 @@ pub struct RunDetails {
     pub last_error: Option<String>,
     /// When the next attempt is due.
     pub next_at: Option<Timestamp>,
+    /// Who may decide, while the run waits for an approval.
+    pub waiting_for: Vec<Trustee>,
     pub trace: Vec<Step>,
 }
 
@@ -242,6 +244,13 @@ pub async fn show(
             .bind(id.0)
             .fetch_all(&mut *conn)
             .await?;
+    let waiting_for: Option<sqlx::types::Json<Vec<Trustee>>> = sqlx::query_scalar(
+        "SELECT assignees || CASE WHEN due_at < now() THEN escalate_to ELSE '[]' END
+         FROM tasks WHERE run = $1 AND closed_at IS NULL",
+    )
+    .bind(id.0)
+    .fetch_optional(&mut *conn)
+    .await?;
     drop(conn);
 
     let withheld = match progress.document {
@@ -270,6 +279,7 @@ pub async fn show(
         attempts: progress.attempts,
         last_error: progress.last_error.filter(|_| !withheld),
         next_at,
+        waiting_for: waiting_for.map(|who| who.0).unwrap_or_default(),
         trace,
     }))
 }
@@ -281,7 +291,10 @@ impl StepOutcome {
         match self {
             StepOutcome::Triggered => {}
             StepOutcome::Executed { detail } => *detail = None,
-            StepOutcome::Decided { reason, .. } => *reason = withheld(),
+            StepOutcome::Decided { reason, actual, .. } => {
+                *reason = withheld();
+                *actual = None;
+            }
             StepOutcome::Answered { comment, .. } => *comment = None,
             StepOutcome::Failed { error } => *error = withheld(),
         }

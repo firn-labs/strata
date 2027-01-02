@@ -54,7 +54,9 @@ fn answer(decision: &str) -> Value {
 async fn a_restart_while_waiting_loses_nothing(pool: PgPool) {
     let stack = stack(pool).await;
     let (flow, id, task) = waiting(&stack).await;
-    assert_eq!(stack.latest_run("alice", &flow).await["status"], "waiting");
+    let run = stack.latest_run("alice", &flow).await;
+    assert_eq!(run["status"], "waiting");
+    assert_eq!(run["waiting_for"], json!([{ "group": "accounting" }]));
 
     // Another engine process, with nothing but the database.
     let engine = stack.another_engine();

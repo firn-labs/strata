@@ -198,7 +198,8 @@ The answer comes at once, with the run as it begins.
 
 A run is `running`, `waiting` for a decision, `completed`, `failed`, or `canceled`. The
 trace has every step with its settings, times, and outcome: what was done, which branch a
-condition chose and why, who decided what, or the reason the server gave for refusing.
+condition chose, why, and for which value (`actual`), who decided what, or the reason the
+server gave for refusing. While it waits, `waiting_for` names those who may decide.
 
 Whoever may not view the document sees which steps were taken, but not the document, the
 input, reasons, or comments (`"withheld": true`).
