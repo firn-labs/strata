@@ -7,6 +7,7 @@ import { i18n, pickLocale } from './i18n/index.svelte';
 import { layerHeights } from './layers';
 import { localPath } from './navigation';
 import { highlight, toCriteria } from './search';
+import { TYPE_TEMPLATES, typeFrom, userNameFrom } from './setup';
 import { keyFrom, missingFields } from './types';
 
 describe('folders', () => {
@@ -182,4 +183,25 @@ it('writes values the way people do', () => {
 	expect(i18n.value('number', 'many')).toBe('many');
 	expect(i18n.value('date', '2026-12-30')).toBe('30.12.2026');
 	expect(i18n.value('boolean', 'true')).toBe('Ja');
+});
+
+describe('first setup', () => {
+	it('suggests user names the server accepts', () => {
+		expect(userNameFrom('Jörg Müller-Groß')).toBe('joerg.mueller.gross');
+		expect(userNameFrom(' Renée  ')).toBe('renee');
+		expect(userNameFrom('李')).toBe('');
+	});
+
+	it('offers types in every language, with keys of their own', () => {
+		for (const { locale } of i18n.choices) {
+			i18n.locale = locale;
+			for (const template of TYPE_TEMPLATES) {
+				const { name, fields } = typeFrom(template, i18n.t.setup.templates);
+				expect(name).toBeTruthy();
+				expect(fields.every(({ label }) => label)).toBe(true);
+				expect(new Set(fields.map(({ key }) => key)).size).toBe(fields.length);
+				expect(fields.filter(({ required }) => required)).toHaveLength(1);
+			}
+		}
+	});
 });

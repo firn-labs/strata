@@ -152,6 +152,18 @@ async fn serve() -> anyhow::Result<()> {
     let mut state = AppState::with_storage(pool, backends, operator_key)
         .max_upload_bytes(max_upload_bytes)
         .public_url(&public_url);
+    let setup_code = setting("STRATA_SETUP_CODE");
+    let chosen_code = setup_code.is_some();
+    if let Some(code) = setup_code {
+        // Whoever knows it first owns the installation, so it must not be
+        // possible to guess it.
+        anyhow::ensure!(
+            code.len() >= 16,
+            "STRATA_SETUP_CODE needs at least 16 characters; \
+             create one with `openssl rand -hex 16`, or leave it out"
+        );
+        state = state.setup_code(&code);
+    }
     if let Some(sso) = sso_config()? {
         tracing::info!(issuer = sso.issuer, "offering single sign-on");
         state = state.sso(sso);
@@ -184,7 +196,10 @@ async fn serve() -> anyhow::Result<()> {
     state.set_workflow_token(workflow_token.as_deref()).await?;
 
     if let Some(code) = state.pending_setup_code().await? {
-        tracing::warn!("Strata is not set up yet. Setup code: {code}");
+        match chosen_code {
+            true => tracing::warn!("Strata is not set up yet. The setup code is STRATA_SETUP_CODE"),
+            false => tracing::warn!("Strata is not set up yet. Setup code: {code}"),
+        }
     }
 
     let state = Arc::new(state);

@@ -1,18 +1,22 @@
 import type { DocumentType, Field } from './api';
 
+/** The words of `text` in plain lower-case letters and digits. */
+export function plain(text: string, separator: string): string {
+	const spelled: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', ß: 'ss' };
+	return text
+		.normalize('NFC')
+		.toLowerCase()
+		.replace(/[äöüß]/g, (letter) => spelled[letter])
+		.normalize('NFD')
+		.replace(/\p{M}/gu, '')
+		.split(/[^a-z0-9]+/)
+		.filter(Boolean)
+		.join(separator);
+}
+
 /** `Fällig am` → `faellig_am`: a key for a new field, unlike those in `taken`. */
 export function keyFrom(label: string, taken: string[]): string {
-	const spelled: Record<string, string> = { ä: 'ae', ö: 'oe', ü: 'ue', ß: 'ss' };
-	const key =
-		label
-			.normalize('NFC')
-			.toLowerCase()
-			.replace(/[äöüß]/g, (letter) => spelled[letter])
-			.normalize('NFD')
-			.replace(/\p{M}/gu, '')
-			.replace(/[^a-z0-9]+/g, '_')
-			.replace(/^_+|_+$/g, '')
-			.slice(0, 40) || 'field';
+	const key = plain(label, '_').slice(0, 40) || 'field';
 	for (let n = 1; ; n++) {
 		const candidate = n === 1 ? key : `${key}_${n}`;
 		if (!taken.includes(candidate)) return candidate;

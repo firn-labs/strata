@@ -6,8 +6,17 @@
 	let {
 		title,
 		intro = '',
+		progress = '',
+		heading = $bindable(),
 		children
-	}: { title: string; intro?: string; children: Snippet } = $props();
+	}: {
+		title: string;
+		intro?: string;
+		/** Where this is among several steps. */
+		progress?: string;
+		heading?: HTMLElement;
+		children: Snippet;
+	} = $props();
 
 	const LAYERS = [
 		[34, '#dce9ed'],
@@ -27,7 +36,8 @@
 		<div class="flex w-full max-w-sm flex-col gap-5">
 			<Logo />
 			<div class="mt-4">
-				<h1>{title}</h1>
+				{#if progress}<p class="mb-1 text-sm text-muted">{progress}</p>{/if}
+				<h1 bind:this={heading} tabindex="-1" class="outline-none">{title}</h1>
 				{#if intro}<p class="mt-1.5 text-muted">{intro}</p>{/if}
 			</div>
 			{@render children()}
