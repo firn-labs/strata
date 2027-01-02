@@ -47,7 +47,7 @@ Planned integrations: **Collabora Online / ONLYOFFICE** (document viewing & edit
 
 ## Development
 
-Prerequisites: Rust (stable), Node.js ≥ 22, PostgreSQL ≥ 16, and `pdftotext` for searching in PDFs (`poppler-utils` on Debian and Ubuntu, `poppler` on Homebrew). Without it, the server works except for that, and one test fails.
+Prerequisites: Rust (stable), Node.js ≥ 22, PostgreSQL ≥ 16 with its client programs (`pg_dump`, `pg_restore`, `psql`), which make the backups, and `pdftotext` for searching in PDFs (`poppler-utils` on Debian and Ubuntu, `poppler` on Homebrew). Without these, the server works except for that, and some tests fail.
 
 Both services share one database, each in its own schema, and create their tables on start. For development, a throwaway database will do:
 
@@ -82,11 +82,11 @@ cp deploy/.env.example deploy/.env    # then fill it in
 docker compose -f deploy/docker-compose.yml up --build
 ```
 
-Strata is then at http://localhost:8000: the server under `/api/`, the workflow engine under `/workflow/`. Open it to create the first administrator; the code it asks for is in the server's log (`docker compose -f deploy/docker-compose.yml logs server | grep "Setup code"`).
+Strata is then at http://localhost:8000: the server under `/api/`, the workflow engine under `/workflow/`. Open it: it leads through the first setup. The code it asks for is in the server's log (`docker compose -f deploy/docker-compose.yml logs server | grep "Setup code"`).
 
 The stack listens on this machine only. To make it available to others, put a reverse proxy with HTTPS in front and set `STRATA_PUBLIC_URL`; passwords must not travel over plain HTTP.
 
-A complete backup consists of the database, the `strata-data` volume, and `STRATA_OPERATOR_KEY`. Without the key, encrypted content cannot be read.
+Backups, upgrades, and exports are described in [docs/operations.md](docs/operations.md). Without `STRATA_OPERATOR_KEY`, encrypted content cannot be read, backup or not: keep a copy outside the machine.
 
 ## License
 

@@ -56,6 +56,7 @@
 mod access;
 mod accounts;
 mod audit;
+pub mod backup;
 mod connections;
 mod content;
 mod crypto;
@@ -141,6 +142,7 @@ pub struct AppState {
     /// Wakes the text recognition.
     new_scans: tokio::sync::Notify,
     mailer: Option<mail::Mailer>,
+    backups: Option<backup::Backups>,
     /// Wakes the mailer.
     new_notifications: tokio::sync::Notify,
     /// Clients for the public internet, and for internal networks as well.
@@ -171,6 +173,7 @@ impl AppState {
             recognizer: None,
             new_scans: tokio::sync::Notify::new(),
             mailer: None,
+            backups: None,
             new_notifications: tokio::sync::Notify::new(),
             outbound: Default::default(),
         }
@@ -209,6 +212,12 @@ impl AppState {
     pub fn mail(mut self, config: MailConfig) -> Result<Self, String> {
         self.mailer = Some(mail::Mailer::new(config)?);
         Ok(self)
+    }
+
+    /// Where backups are kept.
+    pub fn backups(mut self, backups: backup::Backups) -> Self {
+        self.backups = Some(backups);
+        self
     }
 
     fn outbound(&self, private: bool) -> Result<&reqwest::Client, ApiError> {

@@ -22,12 +22,15 @@ encoding_rs.workspace = true
 futures-util.workspace = true
 imagesize.workspace = true
 infer.workspace = true
-jiff.workspace = true
+# The backup schedule names a time zone, which the container image does not know.
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
 jiff-sqlx.workspace = true
 lettre.workspace = true
 openidconnect.workspace = true
+percent-encoding.workspace = true
 quick-xml.workspace = true
 reqwest.workspace = true
+semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
@@ -40,6 +43,9 @@ tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
 zip.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+rustix.workspace = true
 
 [dev-dependencies]
 base64 = "0.22"

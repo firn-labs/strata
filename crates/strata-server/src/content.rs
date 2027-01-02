@@ -31,7 +31,7 @@ use strata_storage::{BlobReader, StorageError};
 use tokio::io::AsyncReadExt;
 use tokio_util::io::{ReaderStream, StreamReader};
 
-use crate::crypto::hex;
+use crate::crypto::{OperatorKey, hex};
 use crate::documents::{self, DocumentRecord};
 use crate::error::ApiError;
 use crate::identity::Principal;
@@ -99,6 +99,22 @@ pub(crate) async fn blobs_of(
     .fetch_all(conn)
     .await?;
     Ok(blobs)
+}
+
+/// Every blob there is, each with one of the documents it belongs to.
+pub(crate) async fn all_blobs(
+    conn: &mut PgConnection,
+) -> Result<Vec<(StoredBlob, Option<DocumentId>)>, sqlx::Error> {
+    sqlx::query(
+        "SELECT b.*, (SELECT document FROM document_versions WHERE blob = b.id LIMIT 1) AS document
+         FROM blobs b ORDER BY b.id",
+    )
+    .try_map(|row: PgRow| {
+        let document: Option<uuid::Uuid> = row.try_get("document")?;
+        Ok((blob_from_row(row)?, document.map(DocumentId)))
+    })
+    .fetch_all(conn)
+    .await
 }
 
 /// What passed through an upload stream so far.
@@ -309,9 +325,18 @@ pub(crate) async fn open(
 ) -> Result<BlobReader, ApiError> {
     let backend = placement::backend_named(state, &blob.backend)?;
     let stored = backend.provider.get(blob.id).await?;
+    open_from(&state.operator_key, document, blob, stored).await
+}
+
+/// [`open`] with the blob's bytes at hand.
+pub(crate) async fn open_from(
+    operator_key: &OperatorKey,
+    document: DocumentId,
+    blob: &StoredBlob,
+    stored: BlobReader,
+) -> Result<BlobReader, ApiError> {
     let plaintext = if blob.encrypted {
-        state
-            .operator_key
+        operator_key
             .decrypt(blob.id, stored)
             .await
             .map_err(|_| ApiError::UnreadableBlob(document))?

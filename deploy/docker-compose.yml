@@ -43,6 +43,9 @@ services:
       STRATA_SMTP_PASSWORD: ${STRATA_SMTP_PASSWORD:-}
       STRATA_MAIL_FROM: ${STRATA_MAIL_FROM:-}
       STRATA_MAIL_LANGUAGE: ${STRATA_MAIL_LANGUAGE:-}
+      STRATA_BACKUP_AT: ${STRATA_BACKUP_AT:-}
+      STRATA_BACKUP_KEEP: ${STRATA_BACKUP_KEEP:-}
+      STRATA_TIME_ZONE: ${STRATA_TIME_ZONE:-}
       STRATA_SSO_ISSUER: ${STRATA_SSO_ISSUER:-}
       STRATA_SSO_CLIENT_ID: ${STRATA_SSO_CLIENT_ID:-}
       STRATA_SSO_CLIENT_SECRET: ${STRATA_SSO_CLIENT_SECRET:-}
@@ -51,6 +54,8 @@ services:
       STRATA_SSO_CREATE_ACCOUNTS: ${STRATA_SSO_CREATE_ACCOUNTS:-}
     volumes:
       - strata-data:/var/lib/strata
+      # Better a directory on another disk, see docs/operations.md.
+      - ${STRATA_BACKUPS:-backups}:/var/backups/strata
     depends_on:
       database:
         condition: service_healthy
@@ -111,3 +116,4 @@ services:
 volumes:
   database:
   strata-data:
+  backups:

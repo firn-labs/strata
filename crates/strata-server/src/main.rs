@@ -8,13 +8,13 @@
 //! All routes and behavior live in the library (`lib.rs`); this binary
 //! only reads the configuration and binds the listener.
 //!
-//! `strata-server reset-password <user>` gives an account a new password
-//! instead, for operators who locked themselves out.
+//! With arguments, it does one thing and ends; see [`USAGE`].
 
 use std::sync::Arc;
 
 use anyhow::Context;
 use strata_common::BackendLocation;
+use strata_server::backup::{self, Backups, Schedule};
 use strata_server::{
     AppState, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_PUBLIC_URL, MIGRATOR, MailConfig, MailEncryption,
     MailLanguage, OperatorKey, SCHEMA, SERVICE, SsoConfig, StorageBackend, Tesseract, app,
@@ -37,14 +37,126 @@ async fn main() -> anyhow::Result<()> {
             println!("New password of {user}: {password}");
             Ok(())
         }
-        _ => anyhow::bail!("usage: strata-server [reset-password <user>]"),
+        ["backup"] => make_backup().await,
+        ["backups"] => list_backups().await,
+        ["verify", name] => verify_backup(name).await,
+        ["restore", name] => restore_backup(name, false).await,
+        ["restore", name, "--replace"] | ["restore", "--replace", name] => {
+            restore_backup(name, true).await
+        }
+        _ => anyhow::bail!("{USAGE}"),
     }
 }
 
+const USAGE: &str = "\
+usage: strata-server                             run the server
+       strata-server reset-password <user>       give an account a new password
+       strata-server backup                      back up the database and all files
+       strata-server backups                     list the backups
+       strata-server verify <backup>             check a backup
+       strata-server restore <backup> [--replace]
+                                                 bring back a backup; only into an empty
+                                                 installation unless told to replace it
+A backup is given by its name, as its path, or as `latest`.";
+
+/// What the commands for backups work on. The database stays as it is: it
+/// may be older than this program, or not there yet.
+async fn installation() -> anyhow::Result<(AppState, Backups)> {
+    let pool = strata_db::open(&database_url()?, SCHEMA)
+        .await
+        .context("cannot open the database")?;
+    let state = AppState::with_storage(pool, storage(), operator_key()?);
+    Ok((state, backups()?))
+}
+
+async fn make_backup() -> anyhow::Result<()> {
+    let (state, backups) = installation().await?;
+    let backup = backup::create(&state, &backups, false).await?;
+    let manifest = &backup.manifest;
+    println!(
+        "{}: {} documents, {} files with {:.1} MB",
+        backup.path.display(),
+        manifest.documents,
+        manifest.blobs,
+        manifest.bytes as f64 / 1e6
+    );
+    println!("The operator key is not part of it. Keep a copy of the key somewhere else.");
+    anyhow::ensure!(
+        manifest.problems.is_empty(),
+        "the backup was made, but it is not complete:\n{}",
+        manifest.problems.join("\n")
+    );
+    Ok(())
+}
+
+async fn list_backups() -> anyhow::Result<()> {
+    let backups = backup::list(&backups()?.dir).await?;
+    if backups.is_empty() {
+        println!("There are no backups.");
+    }
+    for backup in backups {
+        let manifest = &backup.manifest;
+        println!(
+            "{}  Strata {}  {} documents{}{}",
+            backup.name(),
+            manifest.strata_version,
+            manifest.documents,
+            if manifest.scheduled {
+                "  by schedule"
+            } else {
+                ""
+            },
+            match manifest.problems.len() {
+                0 => String::new(),
+                n => format!("  INCOMPLETE: {n} problems"),
+            }
+        );
+    }
+    Ok(())
+}
+
+async fn verify_backup(name: &str) -> anyhow::Result<()> {
+    let backup = backup::find(&backups()?.dir, name).await?;
+    let mut problems = backup.verify().await?;
+    problems.extend(backup.manifest.problems.iter().cloned());
+    anyhow::ensure!(
+        problems.is_empty(),
+        "{} is not in order:\n{}",
+        backup.name(),
+        problems.join("\n")
+    );
+    println!(
+        "{} is in order: {} documents, {} files",
+        backup.name(),
+        backup.manifest.documents,
+        backup.manifest.blobs
+    );
+    Ok(())
+}
+
+async fn restore_backup(name: &str, replace: bool) -> anyhow::Result<()> {
+    let (state, backups) = installation().await?;
+    let backup = backup::find(&backups.dir, name).await?;
+    let restored = backup::restore(&state, &backups, &backup, replace).await?;
+    println!(
+        "{} is back: {} documents, {} files. Everybody has to sign in again.",
+        backup.name(),
+        restored.documents,
+        restored.files
+    );
+    for problem in &backup.manifest.problems {
+        println!("Was not in the backup: {problem}");
+    }
+    Ok(())
+}
+
+fn database_url() -> anyhow::Result<String> {
+    std::env::var("DATABASE_URL")
+        .context("DATABASE_URL must be set, e.g. postgres://strata:password@localhost/strata")
+}
+
 async fn connect() -> anyhow::Result<sqlx::PgPool> {
-    let database_url = std::env::var("DATABASE_URL")
-        .context("DATABASE_URL must be set, e.g. postgres://strata:password@localhost/strata")?;
-    strata_db::connect(&database_url, SCHEMA, &MIGRATOR)
+    strata_db::connect(&database_url()?, SCHEMA, &MIGRATOR)
         .await
         .context("cannot open the database")
 }
@@ -117,17 +229,55 @@ fn mail_config() -> anyhow::Result<Option<MailConfig>> {
     }))
 }
 
-async fn serve() -> anyhow::Result<()> {
-    // The operator-owned encryption key (STORE-04). There is no default:
-    // content encrypted with a key nobody kept would be lost.
-    let operator_key = std::env::var("STRATA_OPERATOR_KEY")
+/// The operator-owned encryption key (STORE-04). There is no default:
+/// content encrypted with a key nobody kept would be lost.
+fn operator_key() -> anyhow::Result<OperatorKey> {
+    std::env::var("STRATA_OPERATOR_KEY")
         .ok()
         .and_then(|hex| OperatorKey::from_hex(&hex))
         .context(
             "STRATA_OPERATOR_KEY must be set to 64 hex characters; \
              create one with `openssl rand -hex 32` and keep a copy in a safe place",
-        )?;
+        )
+}
 
+fn storage() -> Vec<StorageBackend> {
+    let root = std::env::var("STRATA_STORAGE_ROOT").unwrap_or_else(|_| "./data/blobs".into());
+    tracing::debug!(%root, "attaching local-fs storage backend");
+    vec![StorageBackend {
+        name: "local".into(),
+        location: BackendLocation::Internal,
+        provider: Arc::new(LocalFsProvider::new(root)),
+    }]
+}
+
+fn backups() -> anyhow::Result<Backups> {
+    let schedule = match setting("STRATA_BACKUP_AT") {
+        None => None,
+        Some(at) => {
+            let time_zone = setting("STRATA_TIME_ZONE").unwrap_or_else(|| "UTC".into());
+            let keep = match setting("STRATA_BACKUP_KEEP") {
+                None => 14,
+                Some(number) => number
+                    .parse()
+                    .context("STRATA_BACKUP_KEEP must be a number")?,
+            };
+            let schedule = Schedule::new(&at, &time_zone, keep)
+                .context("STRATA_BACKUP_AT, STRATA_TIME_ZONE, or STRATA_BACKUP_KEEP is wrong")?;
+            Some(schedule)
+        }
+    };
+    Ok(Backups {
+        dir: setting("STRATA_BACKUP_DIR")
+            .unwrap_or_else(|| "./data/backups".into())
+            .into(),
+        database_url: database_url()?,
+        schedule,
+    })
+}
+
+async fn serve() -> anyhow::Result<()> {
+    let operator_key = operator_key()?;
     let pool = connect().await?;
 
     let max_upload_bytes = match std::env::var("STRATA_MAX_UPLOAD_MB") {
@@ -139,17 +289,9 @@ async fn serve() -> anyhow::Result<()> {
         Err(_) => DEFAULT_MAX_UPLOAD_BYTES,
     };
 
-    let storage_root =
-        std::env::var("STRATA_STORAGE_ROOT").unwrap_or_else(|_| "./data/blobs".into());
-    tracing::info!(root = %storage_root, "attaching local-fs storage backend");
-    let backends = vec![StorageBackend {
-        name: "local".into(),
-        location: BackendLocation::Internal,
-        provider: Arc::new(LocalFsProvider::new(storage_root)),
-    }];
-
     let public_url = setting("STRATA_PUBLIC_URL").unwrap_or_else(|| DEFAULT_PUBLIC_URL.into());
-    let mut state = AppState::with_storage(pool, backends, operator_key)
+    let mut state = AppState::with_storage(pool, storage(), operator_key)
+        .backups(backups()?)
         .max_upload_bytes(max_upload_bytes)
         .public_url(&public_url);
     let setup_code = setting("STRATA_SETUP_CODE");
@@ -206,6 +348,7 @@ async fn serve() -> anyhow::Result<()> {
     tokio::spawn(strata_server::extract_texts(state.clone()));
     tokio::spawn(strata_server::recognize_texts(state.clone()));
     tokio::spawn(strata_server::send_mails(state.clone()));
+    tokio::spawn(backup::make_backups(state.clone()));
     let app = app(state);
 
     let addr = std::env::var("STRATA_SERVER_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());
