@@ -428,6 +428,14 @@ async fn a_backup_holds_while_people_go_on_working(pool: PgPool) {
                     json!({ "to": "strictly_confidential" }),
                 )
                 .await;
+                // And now and then the whole document goes.
+                if n % 2 == 0 {
+                    for status in ["in_use", "archived", "deletable"] {
+                        let uri = format!("/documents/{id}/status");
+                        ok(&server, "POST", &uri, json!({ "to": status })).await;
+                    }
+                    ok(&server, "DELETE", &format!("/documents/{id}"), Value::Null).await;
+                }
             }
         }
     });

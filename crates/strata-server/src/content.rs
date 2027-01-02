@@ -8,6 +8,7 @@
 //! Content is streamed in both directions and never held in memory as a
 //! whole. Where the bytes go is decided in `placement.rs`.
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use axum::Json;
@@ -455,6 +456,34 @@ pub struct VersionInfo {
     pub created_by: String,
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
     pub created_at: Timestamp,
+}
+
+/// The versions of several documents, oldest first.
+pub(crate) async fn versions_of(
+    conn: &mut PgConnection,
+    documents: &[uuid::Uuid],
+) -> Result<HashMap<DocumentId, Vec<VersionInfo>>, ApiError> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        document: uuid::Uuid,
+        #[sqlx(flatten)]
+        info: VersionInfo,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT v.document, v.version, b.size, b.sha256, b.content_type, v.comment,
+                v.restored_from, v.created_by, v.created_at
+         FROM document_versions v JOIN blobs b ON b.id = v.blob
+         WHERE v.document = ANY($1) ORDER BY v.document, v.version",
+    )
+    .bind(documents)
+    .fetch_all(conn)
+    .await?;
+    let mut versions: HashMap<_, Vec<_>> = HashMap::new();
+    for row in rows {
+        let document = DocumentId(row.document);
+        versions.entry(document).or_default().push(row.info);
+    }
+    Ok(versions)
 }
 
 /// `GET /documents/{id}/versions` — the version history, oldest first.

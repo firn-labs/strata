@@ -2895,6 +2895,7 @@ name = "strata-storage"
 version = "0.7.0"
 dependencies = [
  "async-trait",
+ "rustix",
  "serde",
  "strata-common",
  "tempfile",

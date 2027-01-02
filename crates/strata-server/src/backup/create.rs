@@ -219,6 +219,12 @@ impl Copies<'_> {
         let mut stored = match provider.get(blob.id).await {
             Ok(stored) => stored,
             Err(StorageError::NotFound(_)) => {
+                // Whoever is deleting the document right now holds its lock,
+                // and removes the file first. Wait for them.
+                sqlx::query("SELECT 1 FROM documents WHERE id = $1 FOR SHARE")
+                    .bind(document.map(|document| document.0))
+                    .execute(&self.state.pool)
+                    .await?;
                 let wanted: bool =
                     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM blobs WHERE id = $1)")
                         .bind(blob.id.0)

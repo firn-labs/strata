@@ -15,6 +15,7 @@ use std::sync::Arc;
 use anyhow::Context;
 use strata_common::BackendLocation;
 use strata_server::backup::{self, Backups, Schedule};
+use strata_server::export;
 use strata_server::{
     AppState, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_PUBLIC_URL, MIGRATOR, MailConfig, MailEncryption,
     MailLanguage, OperatorKey, SCHEMA, SERVICE, SsoConfig, StorageBackend, Tesseract, app,
@@ -39,6 +40,7 @@ async fn main() -> anyhow::Result<()> {
         }
         ["backup"] => make_backup().await,
         ["backups"] => list_backups().await,
+        ["export"] => export_everything().await,
         ["verify", name] => verify_backup(name).await,
         ["restore", name] => restore_backup(name, false).await,
         ["restore", name, "--replace"] | ["restore", "--replace", name] => {
@@ -57,6 +59,8 @@ usage: strata-server                             run the server
        strata-server restore <backup> [--replace]
                                                  bring back a backup; only into an empty
                                                  installation unless told to replace it
+       strata-server export                      write everything into a ZIP file that can
+                                                 be read without Strata, next to the backups
 A backup is given by its name, as its path, or as `latest`.";
 
 /// What the commands for backups work on. The database stays as it is: it
@@ -85,6 +89,19 @@ async fn make_backup() -> anyhow::Result<()> {
         manifest.problems.is_empty(),
         "the backup was made, but it is not complete:\n{}",
         manifest.problems.join("\n")
+    );
+    Ok(())
+}
+
+async fn export_everything() -> anyhow::Result<()> {
+    let (state, backups) = installation().await?;
+    let (path, summary) = export::complete(&state, &backups.dir).await?;
+    println!("{}: {} documents", path.display(), summary.documents);
+    println!("Whoever has this file can read every document in it.");
+    anyhow::ensure!(
+        summary.problems.is_empty(),
+        "the export was made, but it is not complete:\n{}",
+        summary.problems.join("\n")
     );
     Ok(())
 }
@@ -349,6 +366,7 @@ async fn serve() -> anyhow::Result<()> {
     tokio::spawn(strata_server::recognize_texts(state.clone()));
     tokio::spawn(strata_server::send_mails(state.clone()));
     tokio::spawn(backup::make_backups(state.clone()));
+    tokio::spawn(strata_server::check_deadlines(state.clone()));
     let app = app(state);
 
     let addr = std::env::var("STRATA_SERVER_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());

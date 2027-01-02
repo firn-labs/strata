@@ -45,6 +45,19 @@ impl StorageProvider for LocalFsProvider {
         "local-fs"
     }
 
+    async fn free_space(&self) -> Result<Option<u64>> {
+        #[cfg(unix)]
+        {
+            // Created with the first blob; until then, the place above counts.
+            let existing = self.root.ancestors().find(|dir| dir.exists());
+            let stat = rustix::fs::statvfs(existing.unwrap_or(&self.root))
+                .map_err(std::io::Error::from)?;
+            Ok(Some(stat.f_bavail.saturating_mul(stat.f_frsize)))
+        }
+        #[cfg(not(unix))]
+        Ok(None)
+    }
+
     async fn put(&self, id: BlobId, mut data: BlobReader) -> Result<()> {
         let path = self.blob_path(id);
         let dir = path.parent().expect("blob paths have a parent");

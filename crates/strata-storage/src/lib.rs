@@ -64,6 +64,12 @@ pub trait StorageProvider: Send + Sync {
     /// bookkeeping (Löschnachweis) stays truthful.
     async fn delete(&self, id: BlobId) -> Result<()>;
 
+    /// How many more bytes fit, if the medium can tell. An error means that
+    /// it cannot be used right now.
+    async fn free_space(&self) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
     /// Check whether a blob exists.
     async fn exists(&self, id: BlobId) -> Result<bool>;
 }

@@ -37,7 +37,8 @@ use crate::crypto::hex;
 
 pub use create::create;
 pub use restore::{Restored, restore};
-pub use schedule::{Schedule, make_backups, make_due};
+pub(crate) use schedule::failure;
+pub use schedule::{Schedule, ScheduleView, make_backups, make_due};
 
 const FORMAT: &str = "strata-backup";
 /// Raised when older versions of Strata could not restore what this one
