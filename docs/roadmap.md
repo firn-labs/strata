@@ -86,12 +86,31 @@ body is more than names with texts can be imported, but not edited in the interf
 
 **Done when** "invoice filed, over a limit, ask for approval, then move" is built in the UI and survives a restart mid-approval.
 
+### 0.7 — Safe to operate
+
+- Guided first setup (OPS-02).
+- Backup and restore that cover the database and the stored files as one consistent
+  state, with a check of every backup (STORE-08).
+- An upgrade path: what to do before and after, and no older version on a newer
+  database (OPS-03).
+- Full export of documents, metadata and flows in an open format (STORE-06).
+- A page for administrators that shows how the installation is doing.
+
+**Done when** a destroyed installation comes back from its backup with everything in it,
+and an installation of 0.5 is upgraded without loss.
+
+### 0.8 — Ready to be handed over
+
+- Interface in English and German; accessibility review (OPS-06, ACCESS-04).
+- Security review.
+- Published container images.
+- User and operator documentation (OPS-07).
+
+**Done when** the reviews leave nothing serious open, and nobody has to build Strata to run it.
+
 ### 1.0 — Ready for other people
 
-- Guided first setup, upgrade path, tested backup and restore (OPS-02, OPS-03, STORE-08).
-- Full export of documents, metadata and flows (STORE-06).
-- Interface in English and German; accessibility review (OPS-06, ACCESS-04).
-- Security review, published container images, user and operator documentation.
+Nothing new, only what the test by other people brings up.
 
 **Done when** someone else installs it from the documentation alone, and upgrades it once.
 
@@ -105,6 +124,7 @@ body is more than names with texts can be imported, but not edited in the interf
 | 1.4 | Archiving: retention UI, tamper evidence, long-term formats | PRESERVE-01 to PRESERVE-09, STORE-07 |
 | 1.5 | External sharing | DELIVER-03 to DELIVER-06 |
 
+0.7 and 0.8 split up what used to be one step to 1.0.
 Only 1.1 is fixed as the next step after 1.0. The order below it is a proposal.
 S3 storage (STORE-02) can be added at any point after 0.2.
 
