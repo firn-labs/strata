@@ -12,10 +12,13 @@ use jiff::tz::TimeZone;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use strata_common::{DocumentEvent, DocumentEventKind, DocumentStatus, FilterExpr, Trustee};
+use strata_common::{
+    CallMethod, DocumentEvent, DocumentEventKind, DocumentStatus, FilterExpr, Trustee,
+};
 
 use crate::condition::Condition;
 use crate::flow::{FlowNode, NodeKind};
+use crate::template;
 
 #[derive(Debug)]
 pub enum NodeConfig {
@@ -257,7 +260,7 @@ fn check_folder(folder: Option<&str>) -> Result<(), String> {
     }
 }
 
-/// What a step does with the document.
+/// What a step does.
 #[derive(Debug, Deserialize)]
 #[serde(
     tag = "action",
@@ -266,7 +269,7 @@ fn check_folder(folder: Option<&str>) -> Result<(), String> {
     deny_unknown_fields
 )]
 pub enum Action {
-    /// Set single details; `null` removes one.
+    /// Set single details; `null` removes one. The values may have gaps.
     SetMetadata {
         values: BTreeMap<String, Option<String>>,
     },
@@ -277,7 +280,30 @@ pub enum Action {
         to: DocumentStatus,
         comment: Option<String>,
     },
+    /// Tell users and groups something.
+    Notify {
+        to: Vec<Trustee>,
+        text: String,
+    },
+    /// Call another system.
+    Call {
+        /// The name of a connection, which has the address and the secrets.
+        connection: String,
+        method: CallMethod,
+        /// Continues the connection's address; may have gaps.
+        #[serde(default)]
+        path: String,
+        /// JSON; texts in it may have gaps.
+        body: Option<Value>,
+        /// Values of the answer to keep for later steps: the name they get
+        /// in the run's input, and where they are, such as `items.0.price`.
+        #[serde(default)]
+        save: BTreeMap<String, String>,
+    },
 }
+
+/// Longer texts are refused by the server.
+const MAX_MESSAGE: usize = 4000;
 
 impl Action {
     fn read(config: Value) -> Result<Self, String> {
@@ -287,6 +313,9 @@ impl Action {
                 if values.is_empty() || values.keys().any(|key| key.trim().is_empty()) {
                     return Err("set_metadata needs the details to set".into());
                 }
+                for value in values.values().flatten() {
+                    template::check(value)?;
+                }
             }
             Action::Move { folder } => check_folder(Some(folder))?,
             Action::ChangeStatus { to, .. } => {
@@ -294,9 +323,75 @@ impl Action {
                     return Err("no document becomes a draft again".into());
                 }
             }
+            Action::Notify { to, text } => {
+                if to.is_empty() || !to.iter().all(is_somebody) {
+                    return Err("notify needs users or groups".into());
+                }
+                if text.trim().is_empty() || text.chars().count() > MAX_MESSAGE {
+                    return Err(format!(
+                        "notify needs a text of up to {MAX_MESSAGE} characters"
+                    ));
+                }
+            }
+            Action::Call {
+                connection,
+                method,
+                path,
+                body,
+                save,
+            } => {
+                if connection.trim().is_empty() {
+                    return Err("call needs a connection".into());
+                }
+                if !(path.is_empty() || path.starts_with(['/', '?'])) {
+                    return Err(format!("the path {path:?} must start with \"/\""));
+                }
+                template::check(path)?;
+                if let Some(body) = body {
+                    if *method == CallMethod::Get {
+                        return Err("get sends no body".into());
+                    }
+                    for text in template::texts(body) {
+                        template::check(text)?;
+                    }
+                }
+                for (name, place) in save {
+                    let well_formed = !name.is_empty()
+                        && name
+                            .chars()
+                            .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'));
+                    if !well_formed {
+                        return Err(format!(
+                            "{name:?} is not a name; use letters, digits, '_', and '-'"
+                        ));
+                    }
+                    if place.split('.').any(|part| part.trim().is_empty()) {
+                        return Err(format!("{place:?} is not a place in the answer"));
+                    }
+                }
+            }
         }
         Ok(action)
     }
+
+    /// Whether the document has to be looked at first.
+    pub fn needs_document(&self) -> bool {
+        match self {
+            Action::SetMetadata { .. } | Action::Move { .. } | Action::ChangeStatus { .. } => true,
+            Action::Notify { .. } => false,
+            Action::Call { path, body, .. } => {
+                template::needs_document(path)
+                    || body
+                        .iter()
+                        .flat_map(template::texts)
+                        .any(template::needs_document)
+            }
+        }
+    }
+}
+
+fn is_somebody(who: &Trustee) -> bool {
+    matches!(who, Trustee::User(_) | Trustee::Group(_))
 }
 
 /// Whom an approval asks, and what happens if nobody answers.
@@ -319,10 +414,7 @@ impl Approval {
         if approval.assignees.is_empty() {
             return Err("an approval needs somebody to ask".into());
         }
-        if approval
-            .people()
-            .any(|who| !matches!(who, Trustee::User(_) | Trustee::Group(_)))
-        {
+        if approval.people().any(|who| !is_somebody(who)) {
             return Err("an approval asks users or groups".into());
         }
         if approval

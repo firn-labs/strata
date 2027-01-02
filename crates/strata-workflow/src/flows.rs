@@ -21,7 +21,7 @@ use sqlx::{PgConnection, PgPool};
 use strata_common::Trustee;
 
 use crate::AppState;
-use crate::config::NodeConfig;
+use crate::config::{Action, NodeConfig};
 use crate::error::ApiError;
 use crate::flow::{FlowAccess, FlowDefinition, FlowEdge, FlowId, FlowLevel, FlowNode};
 use crate::identity::Principal;
@@ -168,15 +168,26 @@ pub(crate) async fn store_version(
     Ok(())
 }
 
-/// Whom the approvals of a flow ask.
+/// Whom a flow asks or tells something.
 fn people(flow: &FlowDefinition) -> Vec<Trustee> {
     flow.nodes
         .iter()
         .filter_map(|node| match NodeConfig::of(node) {
-            Ok(NodeConfig::Approval(approval)) => Some(approval),
+            Ok(NodeConfig::Approval(approval)) => Some(approval.people().cloned().collect()),
+            Ok(NodeConfig::Step(Action::Notify { to, .. })) => Some(to),
             _ => None,
         })
-        .flat_map(|approval| approval.people().cloned().collect::<Vec<_>>())
+        .flat_map(|people: Vec<_>| people)
+        .collect()
+}
+
+fn connections(flow: &FlowDefinition) -> Vec<String> {
+    flow.nodes
+        .iter()
+        .filter_map(|node| match NodeConfig::of(node) {
+            Ok(NodeConfig::Step(Action::Call { connection, .. })) => Some(connection),
+            _ => None,
+        })
         .collect()
 }
 
@@ -189,8 +200,11 @@ async fn check(
     if !problems.is_empty() {
         return Err(ApiError::InvalidFlow(problems));
     }
-    state
-        .server
+    let server = &state.server;
+    server
+        .check_connections(&caller.credentials, &connections(flow))
+        .await?;
+    server
         .check_trustees(&caller.credentials, people(flow).iter())
         .await
 }

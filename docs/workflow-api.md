@@ -2,8 +2,7 @@
 
 Flows do by themselves what people would otherwise do by hand: when a document
 is filed, when its status changes, at certain times, or when somebody starts
-them. Implements WORKFLOW-01 and WORKFLOW-03 to WORKFLOW-08, except for the
-visual editor.
+them. Implements WORKFLOW-01 and WORKFLOW-03 to WORKFLOW-09.
 
 The engine listens below `/workflow/` in the Compose stack and on port 8081
 otherwise. Callers sign in as for the server, see [access-api.md](access-api.md).
@@ -82,9 +81,45 @@ If a trigger fits but nothing starts, the flow's `trigger_problem` says why.
 
 | `action` | Settings | |
 | --- | --- | --- |
-| `set_metadata` | `values` | Sets these details and leaves the others alone; `null` removes one |
+| `set_metadata` | `values` | Sets these details and leaves the others alone; `null` removes one. May have gaps, see below |
 | `move` | `folder` | |
 | `change_status` | `to`, `comment` | |
+| `notify` | `to`, `text` | Tells users and groups something, see [access-api.md](access-api.md#notifications) |
+| `call` | `connection`, `method`, `path`, `body`, `save` | Calls another system |
+
+`notify` and `call` also work in runs that are not about a document.
+
+**Gaps.** `{{meta.amount}}` in a text stands for a value of the document, with the same
+names as in conditions, `{{document}}` for its ID, and `{{input.rate}}` for a value the run
+was started with or that an earlier step kept. If it is missing, the run fails rather than
+writing or sending something incomplete.
+
+**Calling other systems.** An administrator sets up the connection first, see
+[access-api.md](access-api.md#connections-to-other-systems-workflow-09). A flow only names
+it, and never contains a secret:
+
+```json
+{
+  "action": "call",
+  "connection": "erp",
+  "method": "post",
+  "path": "/suppliers/{{meta.supplier}}/check",
+  "body": { "amount": "{{meta.amount}}" },
+  "save": { "limit": "terms.0.limit" }
+}
+```
+
+`method` is `get`, `post`, `put`, `patch`, or `delete`. Values in `path` are encoded, so
+that they cannot change where the call goes. `body` is sent as JSON. `save` keeps single
+values of a JSON answer: here, `{{input.limit}}` in later steps and `"input": "limit"` in
+conditions. What is not in the answer is left out; `exists` tells.
+
+Every call carries an `Idempotency-Key`, the same if a step is repeated, so that the other
+system can recognize repetitions. Answers with 408, 425, 429, or 5xx are tried again like
+any other trouble (see [Runs](#runs)); other errors and redirects end the run.
+
+What a flow sends leaves Strata. Whoever builds a flow can send what the document says to
+the systems they may use, so give access to connections accordingly.
 
 ### Conditions
 
@@ -191,7 +226,9 @@ Only those who are asked can see a task or decide, not even administrators. Whoe
 second gets `409`. If nobody is left who could decide, an editor of the flow can cancel
 the run.
 
-There are no notifications yet; the list has to be looked at.
+Everybody who is asked gets a [notification](access-api.md#notifications) when a task is
+new and when it is overdue; then, those in `escalate_to` get one as well. Trouble with
+that never holds up a run.
 
 ## Setup
 

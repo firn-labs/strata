@@ -44,11 +44,14 @@ document with the same shape:
 - `version` — format version, currently `2`. Bumped when older engines could
   not read what is written; an importer accepts the versions it knows and
   rejects the rest with a clear error instead of guessing. Version 2 added
-  approvals. Version 1 stays importable.
+  approvals, notifications, and calls to other systems. Version 1 stays importable.
 - `flows` — the flow definitions themselves, **verbatim**. This is the same
   JSON graph structure the visual editor saves and the engine executes
   (WORKFLOW-06); the export adds nothing and strips nothing. What nodes can
   be told to do is described in [workflow-api.md](workflow-api.md).
+
+Flows name the connections they use. Their addresses and secrets are not
+part of a flow and are not exported.
 
 Who may use a flow, whose rights it uses, whether it is on, and its earlier
 versions belong to the installation and are not exported.

@@ -11,6 +11,7 @@
 //! the way they want it. An engine that merely was too slow finds its lease
 //! gone when it wants to save, and its result is dropped.
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -20,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use sqlx::types::Json as Jsonb;
-use strata_common::DocumentId;
+use strata_common::{Call, CallAnswer, DocumentId, NewNotification, NotificationKind};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use uuid::Uuid;
@@ -30,13 +31,15 @@ use crate::config::{Action, NodeConfig};
 use crate::error::ApiError;
 use crate::flow::{FlowDefinition, FlowId, FlowNode, NodeKind};
 use crate::server::{Document, Failure, Mandate};
+use crate::template::Values;
 use crate::{tasks, triggers};
 
 /// Ceiling on steps per run. Circles through an approval are allowed, so
 /// this only stops what nobody meant.
 pub const MAX_STEPS: i32 = 1000;
 
-/// A step takes at most two requests to the server with ten seconds each.
+/// A step takes at most two requests to the server, with ten seconds for the
+/// first and thirty for the second.
 const LEASE: SignedDuration = SignedDuration::from_secs(60);
 
 /// Attempts at one step, over about six hours.
@@ -229,7 +232,8 @@ async fn claim(state: &AppState) -> Result<Option<Claimed>, ApiError> {
 
 /// What to do after trying a node.
 enum Next {
-    Go(StepOutcome),
+    /// With values to add to the run's input.
+    Go(StepOutcome, Option<Value>),
     Ask,
     Retry(String),
 }
@@ -254,7 +258,7 @@ pub async fn work(state: &AppState) -> Result<bool, ApiError> {
         .await?;
         return Ok(true);
     };
-    let failed = |error: String| Next::Go(StepOutcome::Failed { error });
+    let failed = |error: String| Next::Go(StepOutcome::Failed { error }, None);
     let next = if run.steps >= MAX_STEPS {
         failed(format!(
             "the run has taken {MAX_STEPS} steps without an end"
@@ -270,9 +274,9 @@ pub async fn work(state: &AppState) -> Result<bool, ApiError> {
         }
     };
     match next {
-        Next::Go(outcome) => {
+        Next::Go(outcome, values) => {
             let mut tx = state.pool.begin().await?;
-            if finish_step(&mut tx, &run, node, outcome, started_at).await? {
+            if finish_step(&mut tx, &run, node, outcome, values, started_at).await? {
                 tx.commit().await?;
             }
         }
@@ -313,7 +317,7 @@ pub async fn work(state: &AppState) -> Result<bool, ApiError> {
 
 /// Ten seconds after the first failure, then three times as long each time,
 /// up to an hour.
-fn pause(failures_before: i32) -> SignedDuration {
+pub(crate) fn pause(failures_before: i32) -> SignedDuration {
     let seconds = 10 * 3_i64.pow(failures_before.clamp(0, 6).unsigned_abs());
     SignedDuration::from_secs(seconds.min(3600))
 }
@@ -321,7 +325,7 @@ fn pause(failures_before: i32) -> SignedDuration {
 async fn perform(state: &AppState, run: &Claimed, node: &FlowNode) -> Result<Next, Failure> {
     let config = NodeConfig::of(node).map_err(Failure::Refused)?;
     Ok(match config {
-        NodeConfig::Trigger(_) => Next::Go(StepOutcome::Triggered),
+        NodeConfig::Trigger(_) => Next::Go(StepOutcome::Triggered, None),
         NodeConfig::Approval(_) => Next::Ask,
         NodeConfig::Condition(condition) => {
             let document = match condition.needs_document() {
@@ -336,67 +340,178 @@ async fn perform(state: &AppState, run: &Claimed, node: &FlowNode) -> Result<Nex
             let (holds, reason) = condition
                 .decide(document.as_ref(), &run.input)
                 .map_err(Failure::Refused)?;
-            Next::Go(StepOutcome::Decided {
-                branch: holds.to_string(),
-                reason,
-            })
+            let branch = holds.to_string();
+            Next::Go(StepOutcome::Decided { branch, reason }, None)
         }
         NodeConfig::Step(action) => {
-            let (mandate, id) = (run.mandate()?, run.document()?);
-            let document = state.server.document(mandate, id).await?;
-            let detail = act(state, mandate, id, &document, &action).await?;
-            Next::Go(StepOutcome::Executed {
-                detail: Some(detail),
-            })
+            let document = match action.needs_document() {
+                true => {
+                    let id = run.document()?;
+                    Some(state.server.document(run.mandate()?, id).await?)
+                }
+                false => None,
+            };
+            let (detail, values) = act(state, run, document.as_ref(), &action).await?;
+            let detail = Some(detail);
+            Next::Go(StepOutcome::Executed { detail }, values)
         }
     })
 }
 
 /// Do what the step says, unless the document already is that way, and tell
-/// what was done.
+/// what was done. Values to keep come second.
 async fn act(
     state: &AppState,
-    mandate: Mandate<'_>,
-    id: DocumentId,
-    document: &Document,
+    run: &Claimed,
+    document: Option<&Document>,
     action: &Action,
-) -> Result<String, Failure> {
-    let server = &state.server;
-    match action {
+) -> Result<(String, Option<Value>), Failure> {
+    let (server, mandate) = (&state.server, run.mandate()?);
+    let gaps = Values {
+        id: run.document.map(DocumentId),
+        document,
+        input: &run.input,
+    };
+    // The same for every attempt at this step.
+    let key = format!("{}-{}", run.id, run.steps);
+    let looked_at = || {
+        document
+            .zip(run.document.map(DocumentId))
+            .ok_or_else(|| Failure::Refused("this run is not about a document".into()))
+    };
+    let done = match action {
         Action::SetMetadata { values } => {
-            let keys = values
-                .keys()
-                .map(String::as_str)
-                .collect::<Vec<_>>()
-                .join(", ");
+            let (document, id) = looked_at()?;
+            let keys: Vec<_> = values.keys().map(String::as_str).collect();
+            let keys = keys.join(", ");
+            let values: BTreeMap<&String, Option<String>> = values
+                .iter()
+                .map(|(key, value)| {
+                    let value = value.as_ref().map(|value| gaps.text(value));
+                    Ok((key, value.transpose()?))
+                })
+                .collect::<Result<_, String>>()
+                .map_err(Failure::Refused)?;
             if values
                 .iter()
-                .all(|(key, value)| document.metadata.get(key) == value.as_ref())
+                .all(|(key, value)| document.metadata.get(*key) == value.as_ref())
             {
-                return Ok(format!("already set: {keys}"));
+                format!("already set: {keys}")
+            } else {
+                let changes = json!({ "set_metadata": values });
+                server.update(mandate, id, changes).await?;
+                format!("set: {keys}")
             }
-            let changes = json!({ "set_metadata": values });
-            server.update(mandate, id, changes).await?;
-            Ok(format!("set: {keys}"))
         }
         Action::Move { folder } => {
+            let (document, id) = looked_at()?;
             if document.folder.as_ref() == Some(folder) {
-                return Ok(format!("already in {folder}"));
+                format!("already in {folder}")
+            } else {
+                let changes = json!({ "folder": folder });
+                server.update(mandate, id, changes).await?;
+                format!("moved to {folder}")
             }
-            let changes = json!({ "folder": folder });
-            server.update(mandate, id, changes).await?;
-            Ok(format!("moved to {folder}"))
         }
         Action::ChangeStatus { to, comment } => {
+            let (document, id) = looked_at()?;
             if document.status == *to {
-                return Ok(format!("already {to}"));
+                format!("already {to}")
+            } else {
+                server
+                    .change_status(mandate, id, *to, comment.as_deref())
+                    .await?;
+                format!("from {} to {to}", document.status)
             }
-            server
-                .change_status(mandate, id, *to, comment.as_deref())
-                .await?;
-            Ok(format!("from {} to {to}", document.status))
+        }
+        Action::Notify { to, text } => {
+            let news = NewNotification {
+                to: to.clone(),
+                kind: NotificationKind::Message,
+                subject: run.definition.name.clone(),
+                text: text.clone(),
+                document: gaps.id,
+                task: None,
+                key,
+            };
+            let notified = server.notify(Some(mandate), &news).await?;
+            format!("notified: {notified}")
+        }
+        Action::Call {
+            connection,
+            method,
+            path,
+            body,
+            save,
+        } => {
+            let body = body.as_ref().map(|body| gaps.json(body)).transpose();
+            let call = Call {
+                connection: connection.clone(),
+                method: *method,
+                path: gaps.url(path).map_err(Failure::Refused)?,
+                body: body.map_err(Failure::Refused)?,
+                document: gaps.id,
+                key,
+            };
+            let answer = server.call(mandate, &call).await?;
+            return judge(&call, &answer, save);
+        }
+    };
+    Ok((done, None))
+}
+
+/// Longer values are not kept.
+const MAX_KEPT: usize = 4000;
+
+/// Whether a call did what it should, and what to keep of the answer. What
+/// else the other system says stays out of the log, whatever it is.
+fn judge(
+    call: &Call,
+    answer: &CallAnswer,
+    save: &BTreeMap<String, String>,
+) -> Result<(String, Option<Value>), Failure> {
+    let status = answer.status;
+    let (connection, method) = (&call.connection, call.method.name());
+    let said = format!("{method} {} on {connection} answered {status}", call.path);
+    match status {
+        200..=299 => {}
+        408 | 425 | 429 | 500..=599 => return Err(Failure::Temporary(said)),
+        300..=399 => {
+            return Err(Failure::Refused(format!(
+                "{said}, a redirect, which is not followed"
+            )));
+        }
+        _ => return Err(Failure::Refused(said)),
+    }
+    let mut kept = serde_json::Map::new();
+    for (name, place) in save {
+        let found = place.split('.').try_fold(&answer.body, |value, part| {
+            value
+                .get(part)
+                .or_else(|| value.get(part.parse::<usize>().ok()?))
+        });
+        match found {
+            // Left out, so that a condition can ask whether it "exists".
+            None | Some(Value::Null) => {}
+            Some(Value::Array(_) | Value::Object(_)) => {
+                return Err(Failure::Refused(format!(
+                    "{said}, but {place} is not a single value"
+                )));
+            }
+            Some(value) if value.to_string().len() > MAX_KEPT => {
+                return Err(Failure::Refused(format!("{said}, but {place} is too long")));
+            }
+            Some(value) => {
+                kept.insert(name.clone(), value.clone());
+            }
         }
     }
+    let names: Vec<_> = kept.keys().map(String::as_str).collect();
+    let detail = match names.is_empty() {
+        true => said,
+        false => format!("{said}; kept: {}", names.join(", ")),
+    };
+    Ok((detail, (!kept.is_empty()).then_some(Value::Object(kept))))
 }
 
 /// Record a step and line up what comes after it. `false` if the lease was
@@ -406,6 +521,7 @@ async fn finish_step(
     run: &Claimed,
     node: &FlowNode,
     outcome: StepOutcome,
+    values: Option<Value>,
     started_at: Timestamp,
 ) -> Result<bool, ApiError> {
     let after = After::new(&run.definition, &run.pending, &outcome);
@@ -417,7 +533,9 @@ async fn finish_step(
              error = CASE WHEN status = 'canceled' THEN error ELSE $4 END,
              finished_at = CASE WHEN status = 'canceled' THEN finished_at ELSE $5 END,
              pending = $6, steps = steps + 1, attempts = 0, last_error = NULL, next_at = $7,
-             lease = NULL, leased_until = NULL
+             lease = NULL, leased_until = NULL,
+             input = CASE WHEN $8::jsonb IS NULL THEN input
+                 WHEN jsonb_typeof(input) = 'object' THEN input || $8 ELSE $8 END
          WHERE id = $1 AND lease = $2",
     )
     .bind(run.id)
@@ -427,6 +545,7 @@ async fn finish_step(
     .bind(after.finished_at.map(|at| at.to_sqlx()))
     .bind(&after.pending)
     .bind(strata_db::now().to_sqlx())
+    .bind(values)
     .execute(&mut *conn)
     .await?
     .rows_affected();
@@ -509,6 +628,7 @@ pub async fn run_until_idle(state: &AppState) -> Result<(), ApiError> {
     while triggers::read_events(state).await?
         || triggers::fire_schedules(state).await?
         || work(state).await?
+        || tasks::notify(state).await?
     {}
     Ok(())
 }
@@ -528,6 +648,9 @@ pub async fn run_engine(state: Arc<AppState>, stop: impl Future<Output = ()>) {
     }
     jobs.spawn(repeat(state.clone(), stopped.clone(), async |state| {
         triggers::read_events(state).await
+    }));
+    jobs.spawn(repeat(state.clone(), stopped.clone(), async |state| {
+        tasks::notify(state).await
     }));
     jobs.spawn(repeat(state, stopped, async |state| {
         triggers::fire_schedules(state).await

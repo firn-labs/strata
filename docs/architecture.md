@@ -50,8 +50,8 @@ Departments automate document handling without code:
   restart and can wait for people for weeks.
 - Flow permissions: who may edit and run each flow. A flow itself acts with the rights
   of the person responsible for it.
-- Steps call the core server's API for all document operations; integration steps can
-  call external tools (e.g. Stirling PDF) over HTTP.
+- Steps call the core server's API for everything they do. That includes requests to
+  other systems: the server makes them, to addresses an administrator allowed.
 
 ### 3. Frontend (`frontend/`) — "Benutzeroberfläche"
 
@@ -104,8 +104,12 @@ sidecars. A desktop companion app may come later; the server is the product.
 | 13 | PDFs are drawn by pdf.js instead of the browser's own viewer | Works the same everywhere, phones included, and does not run scripts inside the file |
 | 14 | Mandatory details come from the type, and folders say which types they take | Rules sit where people file. A draft outside any folder may stay incomplete, so nobody has to invent values |
 | 15 | PostgreSQL's own indexes for search, kept up to date by triggers | No second system to run and to keep in step; fast enough for 100,000 documents (see [search-api.md](search-api.md)) |
-| 16 | The server reads text from files itself; recognizing text in scans is a workflow step | Search works without setting anything up. Recognition is slow, needs choices, and not everybody needs it |
+| 16 | The server reads text from files itself; recognizing text in scans is a workflow step | Search works without setting anything up. Recognition is slow, needs choices, and not everybody needs it. *The second half was replaced by 21* |
 | 17 | A flow acts with the current rights of one person: whoever last changed what it does | With rights of its own, editing a flow would be a way around folder permissions. The server checks each step, so lost rights count at once |
 | 18 | Runs are rows in PostgreSQL, claimed with a lease and saved after every step | No message broker to run. A step may happen twice after a crash, so steps check first whether there is anything left to do |
 | 19 | The engine reads the server's event feed at its own pace | The server works without the engine, and nothing is lost while the engine is down. The price is a delay of a second or two |
 | 20 | No flow starts again because of its own doing | Stops endless loops by rule instead of by a limit that is hit after the damage |
+| 21 | The server recognizes text in scans as well, in a second queue after the quick one | A scan should be found without anybody building a flow first, and content never has to leave the server for it. Tesseract sits behind a small interface and can be replaced |
+| 22 | The server calls other systems for flows; the engine only asks for it | Secrets and the key they are encrypted with stay in one service, and so do the checks of where a call may go |
+| 23 | Allowed hosts and secrets are one thing, a connection | A secret cannot be sent to the wrong host if there is no way to say so |
+| 24 | E-mails have a title and a link, nothing else | They leave our control; whoever may no longer see a document should not find it in their mailbox |
