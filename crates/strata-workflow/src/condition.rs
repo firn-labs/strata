@@ -12,6 +12,15 @@ use strata_common::{is_decimal, parse_date};
 use crate::config::parse;
 use crate::server::Document;
 
+/// Whether documents can have something of this name, see
+/// [`Document::field`].
+pub(crate) fn is_field(name: &str) -> bool {
+    ["title", "owner", "doc_type", "team", "folder", "status"].contains(&name)
+        || name
+            .strip_prefix("meta.")
+            .is_some_and(|key| !key.is_empty())
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Condition {
@@ -56,11 +65,7 @@ impl Condition {
         let condition: Self = parse(config)?;
         match (&condition.field, &condition.input) {
             (Some(field), None) => {
-                let known = ["title", "owner", "doc_type", "team", "folder", "status"];
-                let detail = field
-                    .strip_prefix("meta.")
-                    .is_some_and(|key| !key.is_empty());
-                if !detail && !known.contains(&field.as_str()) {
+                if !is_field(field) {
                     return Err(format!("documents have no field {field:?}"));
                 }
             }

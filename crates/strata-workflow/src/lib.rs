@@ -30,12 +30,14 @@ mod identity;
 mod runs;
 mod server;
 mod tasks;
+mod template;
 mod triggers;
 
 pub use engine::{RunId, RunStatus, StepOutcome, run_engine, run_until_idle, work};
 pub use error::ApiError;
 pub use export::{EXPORT_FORMAT, EXPORT_VERSION, FlowExport, ImportReport, OnConflict};
 pub use flow::{FlowDefinition, FlowEdge, FlowId, FlowNode, NodeKind};
+pub use tasks::notify;
 pub use triggers::read_events;
 
 use std::sync::Arc;

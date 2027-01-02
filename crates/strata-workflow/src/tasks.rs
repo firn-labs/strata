@@ -2,7 +2,8 @@
 //!
 //! An approval puts its run on hold and opens a task. Any one of those asked
 //! decides, the first answer counts, and the run goes on along the branch
-//! that belongs to it.
+//! that belongs to it. They are told when a task is new and when it is
+//! overdue.
 
 use std::sync::Arc;
 
@@ -13,7 +14,7 @@ use jiff_sqlx::ToSqlx;
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use sqlx::types::Json as Jsonb;
-use strata_common::{Actor, Trustee};
+use strata_common::{Actor, DocumentId, NewNotification, NotificationKind, Trustee};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -23,6 +24,7 @@ use crate::error::ApiError;
 use crate::flow::{FlowDefinition, FlowNode};
 use crate::flows::MaybeTime;
 use crate::identity::Principal;
+use crate::server::Failure;
 
 /// Ask the people an approval names.
 pub(crate) async fn open(
@@ -46,8 +48,8 @@ pub(crate) async fn open(
     let due_at = due_days.map(|days| now + SignedDuration::from_hours(24 * i64::from(days)));
     sqlx::query(
         "INSERT INTO tasks (id, run, flow, node, document, instructions, assignees, escalate_to,
-             created_at, due_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
+             created_at, due_at, notify_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $9)",
     )
     .bind(Uuid::new_v4())
     .bind(run)
@@ -62,6 +64,95 @@ pub(crate) async fn open(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// A task somebody has to be told about.
+#[derive(sqlx::FromRow)]
+struct Untold {
+    id: Uuid,
+    flow_name: String,
+    document: Option<Uuid>,
+    instructions: String,
+    #[sqlx(json)]
+    assignees: Vec<Trustee>,
+    #[sqlx(json)]
+    escalate_to: Vec<Trustee>,
+    #[sqlx(try_from = "MaybeTime")]
+    due_at: Option<Timestamp>,
+    notify_attempts: i32,
+}
+
+/// Tell those concerned about one task that is new or overdue. Returns
+/// whether there was one. Trouble with this never holds up the run.
+///
+/// The server tells nobody the same thing twice, so an interruption at any
+/// point is no problem.
+pub async fn notify(state: &AppState) -> Result<bool, ApiError> {
+    let now = strata_db::now();
+    let untold: Option<Untold> = sqlx::query_as(
+        "UPDATE tasks t SET notify_at = $2
+         FROM runs r JOIN flow_versions v ON v.flow = r.flow AND v.version = r.version
+         WHERE r.id = t.run AND t.id = (
+             SELECT id FROM tasks WHERE closed_at IS NULL AND notify_at <= $1
+             ORDER BY notify_at LIMIT 1 FOR UPDATE SKIP LOCKED)
+         RETURNING t.*, v.definition ->> 'name' AS flow_name",
+    )
+    .bind(now.to_sqlx())
+    .bind((now + SignedDuration::from_mins(5)).to_sqlx())
+    .fetch_optional(&state.pool)
+    .await?;
+    let Some(task) = untold else {
+        return Ok(false);
+    };
+    let news = |kind, to: &[Trustee], occasion: &str| NewNotification {
+        to: to.to_vec(),
+        kind,
+        subject: task.flow_name.clone(),
+        text: task.instructions.chars().take(4000).collect(),
+        document: task.document.map(DocumentId),
+        task: Some(task.id),
+        key: format!("task:{}:{occasion}", task.id),
+    };
+    let overdue = task.due_at.is_some_and(|due| due <= now);
+    let told = async {
+        if !overdue {
+            let news = news(NotificationKind::Task, &task.assignees, "new");
+            return state.server.notify(None, &news).await.map(drop);
+        }
+        // With the same key: those who are in both hear it once.
+        let reminder = news(NotificationKind::TaskOverdue, &task.assignees, "overdue");
+        state.server.notify(None, &reminder).await?;
+        if !task.escalate_to.is_empty() {
+            let call = news(
+                NotificationKind::TaskEscalated,
+                &task.escalate_to,
+                "overdue",
+            );
+            state.server.notify(None, &call).await?;
+        }
+        Ok(())
+    }
+    .await;
+    let (again, attempts) = match told {
+        Err(Failure::Temporary(reason)) => {
+            tracing::warn!(task = %task.id, reason, "cannot tell anybody about a task yet");
+            let pause = engine::pause(task.notify_attempts);
+            (Some(now + pause), task.notify_attempts + 1)
+        }
+        told => {
+            if let Err(Failure::NotFound(reason) | Failure::Refused(reason)) = told {
+                tracing::error!(task = %task.id, reason, "cannot tell anybody about a task");
+            }
+            (task.due_at.filter(|_| !overdue), 0)
+        }
+    };
+    sqlx::query("UPDATE tasks SET notify_at = $2, notify_attempts = $3 WHERE id = $1")
+        .bind(task.id)
+        .bind(again.map(|at| at.to_sqlx()))
+        .bind(attempts)
+        .execute(&state.pool)
+        .await?;
+    Ok(attempts == 0)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, sqlx::Type)]

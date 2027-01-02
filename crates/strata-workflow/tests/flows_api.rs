@@ -247,6 +247,9 @@ async fn flows_and_runs_from_before_are_kept_but_off(pool: PgPool) {
     run(include_str!("../migrations/0002_runs_that_last.sql"))
         .await
         .unwrap();
+    run(include_str!("../migrations/0003_integrations.sql"))
+        .await
+        .unwrap();
 
     let stack = stack(pool.clone()).await;
     let flows = stack.ok("admin", "GET", "/flows", Value::Null).await;

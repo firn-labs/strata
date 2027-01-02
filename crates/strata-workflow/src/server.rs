@@ -14,8 +14,8 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use strata_common::{
-    DocumentEvents, DocumentId, DocumentStatus, Identity, ON_BEHALF_OF, PERSON_UNAVAILABLE, RUN,
-    Trustee,
+    Call, CallAnswer, DocumentEvents, DocumentId, DocumentStatus, Identity, NewNotification,
+    ON_BEHALF_OF, PERSON_UNAVAILABLE, RUN, Trustee,
 };
 use uuid::Uuid;
 
@@ -23,6 +23,9 @@ use crate::error::ApiError;
 
 /// Well below the time a step may take, see `engine::LEASE`.
 const TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The server waits 20 seconds for other systems.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub(crate) struct Server {
     http: reqwest::Client,
@@ -92,6 +95,11 @@ struct Hit {
 struct Directory {
     users: Vec<Person>,
     groups: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct Connection {
+    name: String,
 }
 
 #[derive(Deserialize)]
@@ -192,6 +200,63 @@ impl Server {
             }
         }
         Ok(())
+    }
+
+    /// Refuse connections that do not exist or are not for the caller's flows.
+    pub async fn check_connections(
+        &self,
+        credentials: &HeaderMap,
+        names: &[String],
+    ) -> Result<(), ApiError> {
+        if names.is_empty() {
+            return Ok(());
+        }
+        let known: Vec<Connection> = async {
+            self.http
+                .get(format!("{}/connections", self.url))
+                .headers(credentials.clone())
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await
+        }
+        .await
+        .map_err(unavailable)?;
+        match names
+            .iter()
+            .find(|name| !known.iter().any(|connection| connection.name == **name))
+        {
+            Some(name) => Err(ApiError::Invalid(format!(
+                "there is no connection '{name}', or you may not use it"
+            ))),
+            None => Ok(()),
+        }
+    }
+
+    /// Returns how many people were told who did not know yet.
+    pub async fn notify(
+        &self,
+        mandate: Option<Mandate<'_>>,
+        news: &NewNotification,
+    ) -> Result<u64, Failure> {
+        #[derive(Deserialize)]
+        struct Sent {
+            notified: u64,
+        }
+        let url = format!("{}/notifications", self.url);
+        let sent: Sent = self.send(self.http.post(url).json(news), mandate).await?;
+        Ok(sent.notified)
+    }
+
+    /// Have the server call another system.
+    pub async fn call(&self, mandate: Mandate<'_>, call: &Call) -> Result<CallAnswer, Failure> {
+        let request = self
+            .http
+            .post(format!("{}/calls", self.url))
+            .timeout(CALL_TIMEOUT)
+            .json(call);
+        self.send(request, Some(mandate)).await
     }
 
     /// Entries of the event feed after `seq`.

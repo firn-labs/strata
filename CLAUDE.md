@@ -33,6 +33,9 @@ SvelteKit frontend. See `docs/architecture.md` before making cross-layer changes
   decided in `access.rs` only; what a caller may not view is "not found".
 - Flows act through the server on behalf of their responsible person, never with rights
   of their own. Steps may run twice after a crash: look at the document first.
+- Requests to addresses that users or administrators entered go through `outbound.rs`,
+  which keeps them out of internal networks. Secrets are sealed with the operator key and
+  never returned, logged, or sent to the engine.
 - Users and groups are referred to by name. Names never change and are never reused.
 - Types crossing a service boundary go in `strata-common`.
 - Workflow definitions must stay plain serializable data (JSON graphs) — the visual

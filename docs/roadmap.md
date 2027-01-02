@@ -76,15 +76,16 @@ Saved searches and synonyms are not part of it.
 
 The engine is implemented, see [workflow-api.md](workflow-api.md): triggers, durable
 runs, approvals with a task list, permissions, and steps that set details, move, and
-change the status. Still to come: notifications, HTTP steps, text recognition, and
-everything in the interface. Deputy rules are open as well; overdue tasks can be
+change the status, notify people, and call other systems. Scans are recognized by the
+server, see [search-api.md](search-api.md). Still to come: everything in the interface.
+Deputy rules are open as well; overdue tasks can be
 escalated.
 
 - Steps act through the server API: set metadata, move, change status, notify, call HTTP (WORKFLOW-08, WORKFLOW-09).
 - Triggers: document filed, status changed, schedule.
 - Durable runs that can wait for a person: task list and approval step (WORKFLOW-04).
 - Permissions per flow (WORKFLOW-03) and a visual editor (WORKFLOW-01).
-- OCR for scans as a workflow step (CAPTURE-05).
+- OCR for scans (CAPTURE-05).
 
 **Done when** "invoice filed, over a limit, ask for approval, then move" is built in the UI and survives a restart mid-approval.
 
