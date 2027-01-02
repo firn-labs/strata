@@ -109,7 +109,7 @@
 			)}
 			{@render row(t.retention, t.expired(shown.retention.expired), t.retentionHint)}
 		</dl>
-		<div class="mt-3 flex flex-wrap gap-3">
+		<div class="mt-3 flex flex-wrap gap-3 empty:hidden">
 			{#if shown.texts.failed}
 				<button class="btn" disabled={busy} onclick={() => retry(api.retryTexts)}>
 					{t.retryTexts}
