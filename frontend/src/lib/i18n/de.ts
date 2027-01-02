@@ -870,8 +870,9 @@ export const de: Messages = {
 			backupIncomplete:
 				'Die letzte Sicherung ist unvollständig, weil gespeicherte Dateien fehlen oder beschädigt sind. „verify“ nennt sie.',
 			storageFull: 'Es ist nur noch wenig Platz frei.',
-			engineMissing: 'Der Workflow-Motor antwortet nicht. Flows laufen nicht.',
-			versionsDiffer: 'Server und Workflow-Motor haben verschiedene Versionen. Aktualisiere beide.',
+			engineMissing: 'Der Dienst für Abläufe antwortet nicht. Abläufe stehen still.',
+			versionsDiffer:
+				'Server und Dienst für Abläufe haben verschiedene Versionen. Aktualisiere beide.',
 			textsFailed: 'Einige Dokumente konnten für die Suche nicht gelesen werden.',
 			mailsFailed: 'E-Mails konnten nicht verschickt werden.',
 			retentionExpired:
@@ -895,7 +896,7 @@ export const de: Messages = {
 		mails: 'E-Mails',
 		retention: 'Aufbewahrungsfristen',
 		workState: (waiting, failed) =>
-			waiting || failed ? `${waiting} warten, ${failed} fehlgeschlagen` : 'Nichts offen',
+			waiting || failed ? `${waiting} offen, ${failed} fehlgeschlagen` : 'Nichts offen',
 		noRecognition: 'Scans werden nicht gelesen: Die Texterkennung ist nicht eingerichtet.',
 		noMails: 'Es ist kein Mailserver eingerichtet.',
 		expired: (n) => (n ? `${count(n, 'Dokument', 'Dokumente')} über der Frist` : 'Nichts fällig'),
@@ -926,7 +927,7 @@ export const de: Messages = {
 		database: 'Datenbank',
 		version: 'Version',
 		server: 'Server',
-		engine: 'Workflow-Motor',
+		engine: 'Dienst für Abläufe',
 		noEngine: 'Antwortet nicht',
 		upgradeHint: 'Mach vor einem Upgrade eine Sicherung. Die Schritte stehen in docs/operations.md.'
 	},

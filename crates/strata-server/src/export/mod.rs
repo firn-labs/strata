@@ -342,10 +342,7 @@ pub async fn folder(
     Ok((
         [
             (header::CONTENT_TYPE, "application/zip"),
-            (
-                header::CONTENT_DISPOSITION,
-                "attachment; filename=\"strata-export.zip\"",
-            ),
+            (header::CONTENT_DISPOSITION, "attachment"),
             (header::CACHE_CONTROL, "no-store"),
         ],
         Body::from_stream(pieces),
