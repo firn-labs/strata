@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { AccessList, DocumentType, Folder } from './api';
+import type { AccessList, DocumentType, Folder, Operations } from './api';
 import { mayManage, toAccessList, toGrants } from './access';
 import { contentTypeOf, downloadName, formatSize, previewKind, titleFrom } from './files';
 import { buildTree, flatten, isWithin, parentPath, withAncestors } from './folders';
 import { i18n, pickLocale } from './i18n/index.svelte';
 import { layerHeights } from './layers';
 import { localPath } from './navigation';
+import { concerns } from './operations';
 import { highlight, toCriteria } from './search';
 import { TYPE_TEMPLATES, typeFrom, userNameFrom } from './setup';
 import { keyFrom, missingFields } from './types';
@@ -203,5 +204,54 @@ describe('first setup', () => {
 				expect(fields.filter(({ required }) => required)).toHaveLength(1);
 			}
 		}
+	});
+});
+
+describe('operations', () => {
+	const well: Operations = {
+		version: '0.7.0',
+		database: { version: '18.1', bytes: 1 },
+		storage: [{ name: 'local', files: 1, bytes: 1, free: 1e12, available: true }],
+		documents: 1,
+		backups: {
+			directory: '/backups',
+			schedule: { at: '02:30', time_zone: 'UTC', keep: 14 },
+			count: 1,
+			last: {
+				name: 'strata-1',
+				created_at: '2027-01-01T02:30:00Z',
+				scheduled: true,
+				documents: 1,
+				bytes: 1,
+				problems: 0
+			},
+			failure: null,
+			unreadable: false
+		},
+		texts: { waiting: 3, failed: 0, empty: 2, unsupported: 1, recognition: true },
+		mails: { configured: false, waiting: 0, failed: 0 },
+		retention: { expired: 0 }
+	};
+	const noon = (day: number) => Date.parse(`2027-01-0${day}T12:00:00Z`);
+
+	it('has nothing to say while all is well', () => {
+		expect(concerns(well, '0.7.0', noon(1))).toEqual([]);
+	});
+
+	it('notices missing, old, and failed backups', () => {
+		const backups = well.backups!;
+		expect(concerns(well, '0.7.0', noon(4))).toEqual(['backupOld']);
+		const byHand = { ...well, backups: { ...backups, schedule: null } };
+		expect(concerns(byHand, '0.7.0', noon(4))).toEqual([]);
+		const none = { ...well, backups: { ...backups, last: null } };
+		expect(concerns(none, '0.7.0', noon(1))).toEqual(['noBackup']);
+		const failure = { at: '2027-01-02T02:30:00Z', reason: 'disk full' };
+		const failed = { ...well, backups: { ...backups, failure } };
+		expect(concerns(failed, '0.7.0', noon(4))).toEqual(['backupFailed']);
+	});
+
+	it('notices an engine that is missing or of another version', () => {
+		expect(concerns(well, null, noon(1))).toEqual(['engineMissing']);
+		expect(concerns(well, '0.6.0', noon(1))).toEqual(['versionsDiffer']);
 	});
 });

@@ -93,7 +93,7 @@ export const de: Messages = {
 		},
 		afterwards: [
 			'Bewahre eine Kopie des Betreiberschlüssels außerhalb dieses Rechners auf. Ohne ihn sind verschlüsselte Dokumente verloren, auch mit einer Sicherung.',
-			'Richte regelmäßige Sicherungen ein. Vorher wird nichts gesichert.',
+			'Richte regelmäßige Sicherungen ein. Vorher wird nichts gesichert. Die Seite „Betrieb“ zeigt den Stand.',
 			'Bevor andere Strata über das Netz nutzen, muss HTTPS davor.'
 		],
 		group: 'Name einer Gruppe',
@@ -154,6 +154,7 @@ export const de: Messages = {
 		notifications: 'Mitteilungen',
 		flows: 'Abläufe',
 		connections: 'Verbindungen',
+		operations: 'Betrieb',
 		expand: (name) => `Ordner in ${name} anzeigen`,
 		collapse: (name) => `Ordner in ${name} ausblenden`,
 		skip: 'Zum Inhalt springen'
@@ -177,6 +178,8 @@ export const de: Messages = {
 		closed:
 			'Ein neuer Ordner auf der obersten Ebene ist für alle anderen geschlossen, bis du Zugriff vergibst.',
 		change: 'Umbenennen oder verschieben',
+		export: 'Ordner exportieren',
+		exporting: 'Der Export wird heruntergeladen. Er enthält, was du in diesem Ordner sehen darfst.',
 		remove: 'Ordner löschen',
 		removeText: (name) => `Den Ordner „${name}“ löschen? Das geht nur, solange er leer ist.`,
 		notEmpty: 'Der Ordner enthält noch etwas, vielleicht Dokumente, die du nicht siehst.',
@@ -850,6 +853,82 @@ export const de: Messages = {
 		},
 		toTask: 'Entscheiden',
 		hidden: 'Zu einem Dokument, das du nicht ansehen darfst'
+	},
+
+	operations: {
+		title: 'Betrieb',
+		refresh: 'Aktualisieren',
+		attention: 'Darum sollte sich jemand kümmern',
+		allWell: 'Alles läuft, und es gibt eine aktuelle Sicherung.',
+		concerns: {
+			storageUnavailable:
+				'Der Speicher für Dateien antwortet nicht. Dokumente lassen sich nicht öffnen.',
+			backupsUnreadable: 'Das Verzeichnis für Sicherungen lässt sich nicht lesen.',
+			backupFailed: 'Die letzte geplante Sicherung ist fehlgeschlagen.',
+			noBackup: 'Es gibt noch keine Sicherung. Mach jetzt eine; wie, steht in docs/operations.md.',
+			backupOld: 'Die letzte Sicherung ist zu alt.',
+			backupIncomplete:
+				'Die letzte Sicherung ist unvollständig, weil gespeicherte Dateien fehlen oder beschädigt sind. „verify“ nennt sie.',
+			storageFull: 'Es ist nur noch wenig Platz frei.',
+			engineMissing: 'Der Workflow-Motor antwortet nicht. Flows laufen nicht.',
+			versionsDiffer: 'Server und Workflow-Motor haben verschiedene Versionen. Aktualisiere beide.',
+			textsFailed: 'Einige Dokumente konnten für die Suche nicht gelesen werden.',
+			mailsFailed: 'E-Mails konnten nicht verschickt werden.',
+			retentionExpired:
+				'Bei einigen Dokumenten ist die Aufbewahrungsfrist vorbei. Die Zuständigen wissen Bescheid.'
+		},
+		backups: 'Sicherung',
+		lastBackup: 'Letzte Sicherung',
+		never: 'Noch keine',
+		documents: (n) => count(n, 'Dokument', 'Dokumente'),
+		failure: 'Letzter Fehlschlag',
+		schedule: 'Zeitplan',
+		daily: (at, zone) => `Jeden Tag um ${at} Uhr (${zone})`,
+		keep: (n) => `Die neuesten ${n} bleiben erhalten.`,
+		noSchedule: 'Keine automatische Sicherung',
+		noScheduleHint: 'Dafür setzt der Betreiber STRATA_BACKUP_AT.',
+		stored: 'Vorhandene Sicherungen',
+		keyHint:
+			'Der Betreiberschlüssel ist nicht Teil einer Sicherung. Ohne ihn lassen sich verschlüsselte Dokumente nicht wiederherstellen: Bewahre eine Kopie an einem anderen Ort auf.',
+		work: 'Im Hintergrund',
+		texts: 'Texte für die Suche lesen',
+		mails: 'E-Mails',
+		retention: 'Aufbewahrungsfristen',
+		workState: (waiting, failed) =>
+			waiting || failed ? `${waiting} warten, ${failed} fehlgeschlagen` : 'Nichts offen',
+		noRecognition: 'Scans werden nicht gelesen: Die Texterkennung ist nicht eingerichtet.',
+		noMails: 'Es ist kein Mailserver eingerichtet.',
+		expired: (n) => (n ? `${count(n, 'Dokument', 'Dokumente')} über der Frist` : 'Nichts fällig'),
+		retentionHint:
+			'Strata prüft das jede Stunde und sagt den Zuständigen Bescheid. Von selbst löscht es nichts.',
+		retryTexts: 'Fehlgeschlagene Dokumente neu lesen',
+		retryMails: 'Fehlgeschlagene E-Mails neu senden',
+		retrying: 'Das läuft jetzt im Hintergrund.',
+		textless: 'Dokumente ohne durchsuchbaren Text',
+		textlessHint: 'Sie werden nur über Titel und Angaben gefunden, nicht über ihren Inhalt.',
+		document: 'Dokument',
+		reason: 'Warum',
+		reasons: {
+			failed: 'Ließ sich nicht lesen',
+			empty: 'Enthält keinen erkennbaren Text',
+			unsupported: 'Dateiformat ist nicht lesbar'
+		},
+		others: (n) =>
+			n === 1
+				? 'Ein weiteres steht hier nicht, zum Beispiel, weil du keinen Zugriff hast.'
+				: `${n} weitere stehen hier nicht, zum Beispiel, weil du keinen Zugriff hast.`,
+		storage: 'Speicher',
+		documentCount: 'Dokumente',
+		files: (name) => `Dateien (${name})`,
+		used: (files, size) => `${files} Dateien, ${size}`,
+		free: (size) => `${size} frei`,
+		unavailable: 'Antwortet nicht',
+		database: 'Datenbank',
+		version: 'Version',
+		server: 'Server',
+		engine: 'Workflow-Motor',
+		noEngine: 'Antwortet nicht',
+		upgradeHint: 'Mach vor einem Upgrade eine Sicherung. Die Schritte stehen in docs/operations.md.'
 	},
 
 	connections: {

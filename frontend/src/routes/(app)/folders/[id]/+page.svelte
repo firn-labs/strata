@@ -1,13 +1,14 @@
 <script lang="ts">
 	import { goto, invalidate } from '$app/navigation';
 	import { resolve } from '$app/paths';
-	import { api, type FolderDetails } from '#lib/api.ts';
+	import { api, folderExportUrl, type FolderDetails } from '#lib/api.ts';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import DocumentBrowser from '#lib/components/DocumentBrowser.svelte';
 	import FolderDialog from '#lib/components/FolderDialog.svelte';
 	import FolderTypesDialog from '#lib/components/FolderTypesDialog.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 	import Menu from '#lib/components/Menu.svelte';
+	import { download } from '#lib/download.ts';
 	import { folderName, mayFile, parentPath } from '#lib/folders.ts';
 	import { i18n } from '#lib/i18n/index.svelte.ts';
 	import { notice } from '#lib/notice.svelte.ts';
@@ -30,6 +31,18 @@
 			notice.show(i18n.error(error), true);
 		}
 	}
+
+	function exportAll() {
+		download(folderExportUrl(data.folder.id), `${name}.zip`);
+		notice.show(t.exporting);
+	}
+
+	const menu = $derived([
+		...(manages ? [{ label: t.types, run: editTypes }] : []),
+		...(manages ? [{ label: t.change, run: () => (dialog = 'change') }] : []),
+		{ label: t.export, run: exportAll },
+		...(manages ? [{ label: t.remove, run: () => (dialog = 'remove'), danger: true }] : [])
+	]);
 
 	async function remove() {
 		await api.deleteFolder(data.folder.id);
@@ -58,15 +71,7 @@
 			{#if mayFile(data.folder)}
 				<button class="btn" onclick={() => (dialog = 'create')}>{t.create}</button>
 			{/if}
-			{#if manages}
-				<Menu
-					items={[
-						{ label: t.types, run: editTypes },
-						{ label: t.change, run: () => (dialog = 'change') },
-						{ label: t.remove, run: () => (dialog = 'remove'), danger: true }
-					]}
-				/>
-			{/if}
+			<Menu items={menu} />
 		{/snippet}
 		{#snippet intro()}
 			{#if data.folder.doc_types.length}

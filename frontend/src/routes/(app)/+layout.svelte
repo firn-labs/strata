@@ -185,6 +185,7 @@
 				{@render entry(resolve('connections'), 'plug', t.nav.connections)}
 				{@render entry(resolve('types'), 'form', t.nav.types)}
 				{@render entry(resolve('users'), 'people', t.nav.users)}
+				{@render entry(resolve('operations'), 'pulse', t.nav.operations)}
 			{/if}
 			{@render entry(resolve('account'), 'person', data.me.display_name)}
 			<button class="link min-h-10 px-2.5" onclick={signOut}>{t.signIn.signOut}</button>
