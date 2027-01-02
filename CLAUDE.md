@@ -31,6 +31,8 @@ SvelteKit frontend. See `docs/architecture.md` before making cross-layer changes
 - Every handler names who may call it through its extractor: `Principal` (signed in),
   `Administrator`, or `Operator` (administrators and services). Access to documents is
   decided in `access.rs` only; what a caller may not view is "not found".
+- Flows act through the server on behalf of their responsible person, never with rights
+  of their own. Steps may run twice after a crash: look at the document first.
 - Users and groups are referred to by name. Names never change and are never reused.
 - Types crossing a service boundary go in `strata-common`.
 - Workflow definitions must stay plain serializable data (JSON graphs) — the visual
@@ -56,7 +58,7 @@ cd frontend && npm run lint && npm run check && npm run test:unit -- --run
 
 - Every text goes through `i18n.t` and exists in `src/lib/i18n/en.ts` and `de.ts`; the
   type checker reports what is missing.
-- API calls live in `src/lib/api.ts`. Show errors with `i18n.error(error, {409: …})`,
+- API calls live in `src/lib/api.ts`, those to the engine in `src/lib/workflow.ts`. Show errors with `i18n.error(error, {409: …})`,
   naming what a status means in that place.
 - Uploaded content is untrusted: never put it into the page as HTML, never open it in
   a frame.

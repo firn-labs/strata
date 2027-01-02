@@ -74,6 +74,12 @@ Saved searches and synonyms are not part of it.
 
 ### 0.6 — Workflow builder
 
+The engine is implemented, see [workflow-api.md](workflow-api.md): triggers, durable
+runs, approvals with a task list, permissions, and steps that set details, move, and
+change the status. Still to come: notifications, HTTP steps, text recognition, and
+everything in the interface. Deputy rules are open as well; overdue tasks can be
+escalated.
+
 - Steps act through the server API: set metadata, move, change status, notify, call HTTP (WORKFLOW-08, WORKFLOW-09).
 - Triggers: document filed, status changed, schedule.
 - Durable runs that can wait for a person: task list and approval step (WORKFLOW-04).
