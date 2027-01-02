@@ -10,6 +10,7 @@ mod doctype;
 mod dossier;
 mod event;
 mod identity;
+mod integration;
 mod policy;
 mod retention;
 mod search;
@@ -28,6 +29,7 @@ pub use event::{
     DocumentEvent, DocumentEventKind, DocumentEvents, ON_BEHALF_OF, PERSON_UNAVAILABLE, RUN,
 };
 pub use identity::{Identity, SESSION_COOKIE, bearer_token, cookie, is_cross_origin};
+pub use integration::{Call, CallAnswer, CallMethod, NewNotification, NotificationKind};
 pub use policy::{Actor, DocumentAction, Standing, StatusPolicy, Trustee, Via};
 pub use retention::{
     CertificateId, DeletionCertificate, DeletionTrigger, ExpiryAction, RetentionDeadline,

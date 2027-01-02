@@ -6,7 +6,7 @@
 //! that every applied transition is appended to the event feed the workflow
 //! engine will consume.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use axum::Json;
@@ -155,6 +155,25 @@ pub(crate) async fn load_authorized(
         .await?
         .authorize(&record, action)?;
     Ok(record)
+}
+
+/// The titles of those of the documents that the caller may view.
+pub(crate) async fn visible_titles(
+    conn: &mut PgConnection,
+    actor: &Actor,
+    ids: &[uuid::Uuid],
+) -> Result<HashMap<DocumentId, String>, ApiError> {
+    let records: Vec<DocumentRecord> = sqlx::query(select_documents!("WHERE d.id = ANY($1)"))
+        .bind(ids)
+        .try_map(from_row)
+        .fetch_all(&mut *conn)
+        .await?;
+    let access = Access::everywhere(conn, actor).await?;
+    Ok(records
+        .into_iter()
+        .filter(|record| access.allows(record, DocumentAction::View))
+        .map(|record| (record.id, record.title))
+        .collect())
 }
 
 /// Load a document and keep others from changing it until the surrounding
@@ -598,17 +617,19 @@ pub async fn show(
 
 /// Machine-readable text extracted from a document's content (CAPTURE-07).
 ///
-/// The server reads digital documents itself (`extraction.rs`). For anything
-/// else, such as scans, a workflow step can supply the text. It feeds
+/// The server reads documents itself (`extraction.rs`, `recognition.rs`), but
+/// text supplied by somebody else takes precedence. It feeds
 /// full-text search (SEARCH-01) and long-term readability (PRESERVE-03).
 /// Kept beside the record rather than on it so document responses stay
 /// small.
 #[derive(Debug, Clone, Serialize)]
 pub struct ExtractedText {
     pub text: String,
-    /// Who supplied the text — for OCR runs, the workflow's principal.
+    /// Who supplied the text.
     pub extracted_by: String,
     pub extracted_at: Timestamp,
+    /// At least partly recognized in images, so there may be mistakes.
+    pub recognized: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -630,6 +651,7 @@ pub async fn set_text(
         text: body.text,
         extracted_by: actor.user.clone(),
         extracted_at: strata_db::now(),
+        recognized: false,
     };
     store_text(&mut tx, id, &extracted, (&actor).into()).await?;
     extraction::supplied(&mut tx, &record).await?;
@@ -645,18 +667,23 @@ pub(crate) async fn store_text(
     by: audit::Author<'_>,
 ) -> Result<(), ApiError> {
     sqlx::query(
-        "INSERT INTO document_texts (document, text, extracted_by, extracted_at)
-         VALUES ($1, $2, $3, $4)
+        "INSERT INTO document_texts (document, text, extracted_by, extracted_at, recognized)
+         VALUES ($1, $2, $3, $4, $5)
          ON CONFLICT (document) DO UPDATE SET text = EXCLUDED.text,
-             extracted_by = EXCLUDED.extracted_by, extracted_at = EXCLUDED.extracted_at",
+             extracted_by = EXCLUDED.extracted_by, extracted_at = EXCLUDED.extracted_at,
+             recognized = EXCLUDED.recognized",
     )
     .bind(id.0)
     .bind(&extracted.text)
     .bind(&extracted.extracted_by)
     .bind(extracted.extracted_at.to_sqlx())
+    .bind(extracted.recognized)
     .execute(&mut *conn)
     .await?;
-    let details = json!({ "characters": extracted.text.chars().count() });
+    let details = json!({
+        "characters": extracted.text.chars().count(),
+        "recognized": extracted.recognized,
+    });
     audit::record(conn, by, "text.stored", Some(id.0), details).await
 }
 
@@ -678,6 +705,7 @@ pub async fn get_text(
                 extracted_at: row
                     .try_get::<jiff_sqlx::Timestamp, _>("extracted_at")?
                     .to_jiff(),
+                recognized: row.try_get("recognized")?,
             })
         })
         .fetch_optional(&mut *conn)

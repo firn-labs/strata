@@ -62,7 +62,7 @@ For administrators:
 
 | Route | Purpose |
 | --- | --- |
-| `GET`, `POST /users`, `PATCH /users/{name}` | Accounts: `display_name`, `password`, `administrator`, `disabled`, `sso_subject`. |
+| `GET`, `POST /users`, `PATCH /users/{name}` | Accounts: `display_name`, `email`, `password`, `administrator`, `disabled`, `sso_subject`. |
 | `GET`, `POST /groups`, `DELETE /groups/{name}` | Groups. One that still has rights somewhere cannot be deleted. |
 | `PUT`, `DELETE /groups/{name}/members/{user}` | Members. |
 | `GET /audit?after=&limit=&actor=&action=` | The audit trail of the whole installation. |
@@ -192,8 +192,8 @@ them (see [workflow-api.md](workflow-api.md)). The engine names that person in t
 header `x-strata-on-behalf-of`, and the run in `x-strata-run`. The server then
 applies that person's current rights, without those of an administrator. It accepts
 this from the engine's token only, and only for what flows need: reading and
-changing a document (`GET` and `PATCH /documents/{id}`), changing its status, and
-searching. If the person has no active account, the answer is `403` with
+changing a document (`GET` and `PATCH /documents/{id}`), changing its status,
+searching, notifying people, and calling other systems. If the person has no active account, the answer is `403` with
 `"reason": "person_unavailable"`. The audit trail shows the person as `actor`, the
 engine as `via`, and the `run`.
 
@@ -204,6 +204,68 @@ one did. `latest` is the number of the newest entry. Administrators can read it 
 well. `GET /events/status` has changes of status only, in the shape it always had.
 
 Who may run and edit a flow is decided by the flow's own access list.
+
+## Notifications
+
+| Endpoint | |
+| --- | --- |
+| `GET /notifications` | One's own, newest first, and how many are `unread`. `?unread=true`, `?limit=` (50, at most 200; 0 for just the number), `?before=<id>` |
+| `POST /notifications/read` | `{"id": 5}` marks one, `{"up_to": 5}` that one and all before it |
+| `POST /notifications` | Send one; for administrators, Strata services, and steps of flows. The same `key` reaches nobody twice |
+
+They come from flows (`message`), from tasks (`task`, `task_overdue`,
+`task_escalated`; see [workflow-api.md](workflow-api.md)), and from the retention plan
+(`retention`).
+
+A notification does not open a document. Its title only appears for those who may view
+it at that moment; for others, `document` is `null`.
+
+**E-mail.** If the operator configured a mail server (`STRATA_SMTP_…` and
+`STRATA_MAIL_FROM`, see `deploy/.env.example`), notifications also go to everybody who
+has an `email` in their account. Administrators enter it; with single sign-on it is taken
+from the provider if the account has none. An e-mail contains the document's title and a
+link, never the text of the notification. It is not sent to those who may not view the
+document at that moment, or who have read the notification already. If the mail server
+does not work, it is tried again for about two days.
+
+## Connections to other systems (WORKFLOW-09)
+
+Steps of flows can call other systems, but only those an administrator has set up as a
+**connection**. Together with its address, a connection keeps the secrets Strata
+identifies itself with there.
+
+| Endpoint | | For |
+| --- | --- | --- |
+| `GET /connections` | Those one's own flows may use: `name` and `url`. Administrators see all of them in full, but never the value of a secret | everybody |
+| `PUT /connections/{name}` | Set one up or change it | administrators |
+| `DELETE /connections/{name}` | Flows that use it fail from then on | administrators |
+| `POST /calls` | Make a call | steps of flows |
+
+```json
+{
+  "url": "https://erp.example.org/api",
+  "access": [{ "group": "accounting" }],
+  "private_network": false,
+  "secrets": { "Authorization": "Bearer …" }
+}
+```
+
+- `access` names the users and groups whose flows may use the connection, or `"anyone"`.
+- `secrets` are headers sent with every call. Those that are not mentioned stay as they
+  are, `null` removes one. If the host, port, or protocol changes, all are removed: a
+  secret is only ever sent to the host it was entered for. They are encrypted with the
+  operator key and appear in no answer, log, or export.
+- `private_network` allows addresses in internal networks and plain `http`. Without it,
+  only the public internet can be reached. Mind that Strata's own database and services
+  are in an internal network as well.
+
+What a name resolves to is checked when connecting. Link-local addresses and those where
+cloud providers hand out credentials are never possible. Redirects are not followed, a
+call may take 20 seconds, and an answer may have 1 MB. Proxies from the environment are
+not used.
+
+The audit trail has an entry for every call, with connection and method, but without the
+path, which may say something about a document.
 
 ## Upgrading from 0.2
 

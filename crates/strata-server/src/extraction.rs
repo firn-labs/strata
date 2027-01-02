@@ -9,9 +9,8 @@
 //!
 //! Files are untrusted. PDFs are read by `pdftotext` in a process of its own,
 //! with a time limit. Office files are ZIP archives of XML and are read here,
-//! with limits on how much comes out of them. Scans have no text to read;
-//! recognizing it is a later step's work, which can store the result with
-//! `PUT /documents/{id}/text`.
+//! with limits on how much comes out of them. Images, and pages without text,
+//! are left to `recognition.rs`.
 
 use std::borrow::Cow;
 use std::io::Read;
@@ -30,10 +29,10 @@ use crate::error::ApiError;
 use crate::{AppState, content};
 
 /// The service account extracted text is attributed to.
-const ACTOR: &str = "text-extraction";
+pub(crate) const ACTOR: &str = "text-extraction";
 
 /// More text than this is cut off; a thousand pages have about 3 MB.
-const MAX_TEXT: u64 = 10 * 1024 * 1024;
+pub(crate) const MAX_TEXT: u64 = 10 * 1024 * 1024;
 
 /// Office files are held in memory while they are read; larger ones are not
 /// attempted.
@@ -47,13 +46,13 @@ const PDF_TIMEOUT: Duration = Duration::from_secs(120);
 /// How often to look for work nobody announced, such as given-up attempts.
 const INTERVAL: Duration = Duration::from_secs(60);
 
-const MAX_ATTEMPTS: i32 = 3;
+pub(crate) const MAX_ATTEMPTS: i32 = 3;
 
 /// SQL for the state of the text of document `d`: `pending`, `stored`,
 /// `empty`, `unsupported`, or `failed`; NULL without any content.
 pub(crate) const TEXT_OUTCOME: &str = "(CASE WHEN d.current_version IS NOT NULL THEN COALESCE(
     (SELECT e.outcome FROM text_extractions e
-     WHERE e.document = d.id AND e.version = d.current_version AND e.outcome <> 'running'),
+     WHERE e.document = d.id AND e.version = d.current_version AND e.outcome NOT IN ('running', 'recognizing')),
     'pending') END)";
 
 pub(crate) async fn outcome(
@@ -90,21 +89,30 @@ pub(crate) async fn supplied(
 
 /// Read the text of documents for as long as the server runs.
 pub async fn extract_texts(state: Arc<AppState>) {
+    let news = state.clone();
+    repeat(state, &news.new_content, extract_next).await;
+}
+
+/// Call `job` again and again: at once as long as it finds something to do,
+/// else when there is `news` or after a while.
+pub(crate) async fn repeat<F>(
+    state: Arc<AppState>,
+    news: &tokio::sync::Notify,
+    job: impl Fn(Arc<AppState>) -> F,
+) where
+    F: Future<Output = Result<bool, ApiError>> + Send + 'static,
+{
     loop {
         // A task of its own: a file that crashes the reader must not end
         // this loop. The attempt is counted, so it ends after a few.
-        let next = tokio::spawn({
-            let state = state.clone();
-            async move { extract_next(&state).await }
-        });
-        match next.await {
+        match tokio::spawn(job(state.clone())).await {
             Ok(Ok(true)) => continue,
             Ok(Ok(false)) => {}
-            Ok(Err(error)) => tracing::warn!(%error, "text extraction interrupted"),
-            Err(error) => tracing::error!(%error, "text extraction crashed"),
+            Ok(Err(error)) => tracing::warn!(%error, "reading texts interrupted"),
+            Err(error) => tracing::error!(%error, "reading a text crashed"),
         }
         tokio::select! {
-            () = state.new_content.notified() => {}
+            () = news.notified() => {}
             () = tokio::time::sleep(INTERVAL) => {}
         }
     }
@@ -112,7 +120,8 @@ pub async fn extract_texts(state: Arc<AppState>) {
 
 /// Read the text of the next document that needs it. Returns whether there
 /// was one.
-pub async fn extract_next(state: &AppState) -> Result<bool, ApiError> {
+pub async fn extract_next(state: Arc<AppState>) -> Result<bool, ApiError> {
+    let state = &*state;
     // Marked as running before the work begins and without holding a lock
     // while it lasts, so nobody has to wait for it.
     let next: Option<(uuid::Uuid, i32, i32)> = sqlx::query_as(
@@ -144,9 +153,16 @@ pub async fn extract_next(state: &AppState) -> Result<bool, ApiError> {
     Ok(true)
 }
 
+/// What a file says.
+struct Found {
+    text: String,
+    /// There are images left that may have more.
+    scans: bool,
+}
+
 /// Why there is no text.
 #[derive(Debug)]
-enum Unreadable {
+pub(crate) enum Unreadable {
     /// Nothing here can read this kind of file.
     Unsupported,
     Failed(String),
@@ -162,7 +178,7 @@ async fn finish(
     state: &AppState,
     id: DocumentId,
     version: i32,
-    result: Result<String, Unreadable>,
+    result: Result<Found, Unreadable>,
 ) -> Result<(), ApiError> {
     let mut tx = state.pool.begin().await?;
     let record = match documents::load_locked(&mut tx, id).await {
@@ -170,10 +186,11 @@ async fn finish(
         record => record?,
     };
     let text = match &result {
-        Ok(text) => tidy(text),
+        Ok(found) => tidy(&found.text),
         Err(_) => String::new(),
     };
     let outcome = match &result {
+        Ok(found) if found.scans => "recognizing",
         Ok(_) if text.is_empty() => "empty",
         Ok(_) => "stored",
         Err(Unreadable::Unsupported) => "unsupported",
@@ -183,7 +200,8 @@ async fn finish(
         }
     };
     let ours = sqlx::query(
-        "UPDATE text_extractions SET outcome = $3, at = now()
+        "UPDATE text_extractions SET outcome = $3, at = now(),
+             attempts = CASE WHEN $3 = 'recognizing' THEN 0 ELSE attempts END
          WHERE document = $1 AND version = $2 AND outcome = 'running'",
     )
     .bind(id.0)
@@ -206,17 +224,21 @@ async fn finish(
             text,
             extracted_by: ACTOR.into(),
             extracted_at: strata_db::now(),
+            recognized: false,
         };
         let by = audit::Author::only(ACTOR);
         documents::store_text(&mut tx, id, &extracted, by).await?;
     }
     tx.commit().await?;
+    if outcome == "recognizing" {
+        state.new_scans.notify_one();
+    }
     Ok(())
 }
 
 /// Lines without trailing blanks, at most one empty line in a row, and none
 /// of the control characters that a database or a browser stumbles over.
-fn tidy(text: &str) -> String {
+pub(crate) fn tidy(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut blank = 0;
     for line in text.split(['\n', '\r', '\u{c}']) {
@@ -243,7 +265,7 @@ async fn read(
     state: &AppState,
     id: DocumentId,
     version: i32,
-) -> Result<Result<String, Unreadable>, ApiError> {
+) -> Result<Result<Found, Unreadable>, ApiError> {
     let blob = {
         let mut conn = state.pool.acquire().await?;
         match content::find_blob(&mut conn, id, version).await {
@@ -253,7 +275,13 @@ async fn read(
         }
     };
     let kind = Kind::of(&blob.content_type);
-    if kind == Kind::Other {
+    if kind == Kind::Image && state.recognizer.is_some() {
+        return Ok(Ok(Found {
+            text: String::new(),
+            scans: true,
+        }));
+    }
+    if matches!(kind, Kind::Other | Kind::Image) {
         return Ok(Err(Unreadable::Unsupported));
     }
     if kind == Kind::Office && blob.size as u64 > MAX_OFFICE_FILE {
@@ -261,7 +289,11 @@ async fn read(
     }
     let mut stored = content::open(state, id, &blob).await?;
     if kind == Kind::Pdf {
-        return Ok(read_pdf(&mut stored).await);
+        let text = read_pdf(&mut stored).await;
+        return Ok(text.map(|text| Found {
+            scans: state.recognizer.is_some() && pages(&text).any(blank),
+            text,
+        }));
     }
     let limit = match kind {
         Kind::Office => MAX_OFFICE_FILE,
@@ -278,7 +310,8 @@ async fn read(
     });
     Ok(parsed
         .await
-        .unwrap_or_else(|_| Err(failed("the reader crashed"))))
+        .unwrap_or_else(|_| Err(failed("the reader crashed")))
+        .map(|text| Found { text, scans: false }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -287,6 +320,7 @@ enum Kind {
     Office,
     Html,
     Text,
+    Image,
     Other,
 }
 
@@ -296,6 +330,7 @@ impl Kind {
         match essence.to_ascii_lowercase().as_str() {
             "application/pdf" => Kind::Pdf,
             "text/html" | "application/xhtml+xml" => Kind::Html,
+            "image/png" | "image/jpeg" | "image/tiff" | "image/bmp" | "image/webp" => Kind::Image,
             // Markup that would need a reader of its own.
             "text/rtf" => Kind::Other,
             "application/json" | "application/xml" => Kind::Text,
@@ -312,7 +347,26 @@ impl Kind {
     }
 }
 
-async fn read_pdf(stored: &mut (impl tokio::io::AsyncRead + Unpin)) -> Result<String, Unreadable> {
+/// Whether `recognition.rs` can read this kind of file.
+pub(crate) fn is_image(content_type: &str) -> bool {
+    Kind::of(content_type) == Kind::Image
+}
+
+/// The pages of what [`read_pdf`] returns: each one ends with a form feed.
+pub(crate) fn pages(text: &str) -> impl Iterator<Item = &str> {
+    text.split_terminator('\u{c}')
+}
+
+/// Whether there is nothing to read here. Scanners like to leave a line or a
+/// dot.
+pub(crate) fn blank(page: &str) -> bool {
+    !page.contains(char::is_alphanumeric)
+}
+
+/// The text layer of a PDF.
+pub(crate) async fn read_pdf(
+    stored: &mut (impl tokio::io::AsyncRead + Unpin),
+) -> Result<String, Unreadable> {
     let mut child = tokio::process::Command::new("pdftotext")
         .args(["-enc", "UTF-8", "-", "-"])
         // Our environment has secrets in it.
@@ -600,6 +654,14 @@ mod tests {
         assert_eq!(decode(b"Gr\xfc\xdfe"), "Grüße");
         assert_eq!(decode(b"\xff\xfeG\0r\0\xfc\0"), "Grü");
         assert_eq!(decode("Grü".as_bytes().split_last().unwrap().1), "Gr");
+    }
+
+    #[test]
+    fn pages_without_text_are_noticed() {
+        let blanks: Vec<bool> = pages("Invoice\n\u{c} . \n\u{c}\u{c}7\u{c}")
+            .map(blank)
+            .collect();
+        assert_eq!(blanks, [false, true, true, false]);
     }
 
     #[test]

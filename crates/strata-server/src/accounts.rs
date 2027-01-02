@@ -19,13 +19,15 @@ use sqlx::{PgConnection, PgPool};
 
 use crate::error::ApiError;
 use crate::identity::{self, Administrator, Principal};
-use crate::{AppState, audit, password};
+use crate::{AppState, audit, mail, password};
 
 /// An account, as administrators see it.
 #[derive(Debug, Serialize, sqlx::FromRow)]
 pub struct User {
     pub name: String,
     pub display_name: String,
+    /// Where notifications go as well.
+    pub email: Option<String>,
     pub administrator: bool,
     pub disabled: bool,
     /// A Strata service rather than a person.
@@ -41,7 +43,7 @@ pub struct User {
 macro_rules! select_users {
     ($tail:literal) => {
         concat!(
-            "SELECT name, display_name, administrator, disabled, service,
+            "SELECT name, display_name, email, administrator, disabled, service,
                     password_hash IS NOT NULL AS has_password, sso_subject, created_at,
                     ARRAY(SELECT DISTINCT group_name FROM group_members
                           WHERE user_name = name ORDER BY group_name) AS groups
@@ -94,6 +96,7 @@ fn check_display_name(name: &str) -> Result<(), ApiError> {
 pub(crate) struct NewUser<'a> {
     pub name: &'a str,
     pub display_name: &'a str,
+    pub email: Option<&'a str>,
     pub password_hash: Option<String>,
     pub administrator: bool,
     /// Issuer and subject at the identity provider.
@@ -103,10 +106,13 @@ pub(crate) struct NewUser<'a> {
 pub(crate) async fn insert(conn: &mut PgConnection, new: NewUser<'_>) -> Result<(), ApiError> {
     check_user_name(new.name)?;
     check_display_name(new.display_name)?;
+    if let Some(email) = new.email {
+        mail::check_address(email)?;
+    }
     sqlx::query(
         "INSERT INTO users (name, display_name, password_hash, administrator,
-             sso_issuer, sso_subject, created_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+             sso_issuer, sso_subject, created_at, email)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
     )
     .bind(new.name)
     .bind(new.display_name)
@@ -115,6 +121,7 @@ pub(crate) async fn insert(conn: &mut PgConnection, new: NewUser<'_>) -> Result<
     .bind(new.sso.map(|(issuer, _)| issuer))
     .bind(new.sso.map(|(_, subject)| subject))
     .bind(strata_db::now().to_sqlx())
+    .bind(new.email)
     .execute(conn)
     .await
     .map_err(|error| {
@@ -168,6 +175,7 @@ pub async fn users(
 pub struct CreateUser {
     pub name: String,
     pub display_name: Option<String>,
+    pub email: Option<String>,
     /// Without one, the user signs in through the identity provider only.
     pub password: Option<String>,
     #[serde(default)]
@@ -191,6 +199,7 @@ pub async fn create_user(
     let new = NewUser {
         name: &body.name,
         display_name: body.display_name.as_deref().unwrap_or(&body.name),
+        email: body.email.as_deref(),
         password_hash,
         administrator: body.administrator,
         sso: issuer.zip(body.sso_subject.as_deref()),
@@ -207,6 +216,8 @@ pub async fn create_user(
 #[serde(deny_unknown_fields)]
 pub struct UpdateUser {
     pub display_name: Option<String>,
+    /// Empty removes it.
+    pub email: Option<String>,
     pub administrator: Option<bool>,
     /// Disabling ends all sessions and removes all API tokens.
     pub disabled: Option<bool>,
@@ -226,6 +237,9 @@ pub async fn update_user(
     if let Some(display_name) = &body.display_name {
         check_display_name(display_name)?;
     }
+    if let Some(email) = body.email.as_ref().filter(|email| !email.is_empty()) {
+        mail::check_address(email)?;
+    }
     let issuer = state.issuer_for(body.sso_subject.as_deref())?;
     let password_hash = match body.password {
         Some(password) => Some(password::hash(password).await?),
@@ -243,7 +257,8 @@ pub async fn update_user(
         "UPDATE users SET display_name = COALESCE($2, display_name),
              administrator = COALESCE($3, administrator), disabled = COALESCE($4, disabled),
              password_hash = COALESCE($5, password_hash),
-             sso_issuer = COALESCE($6, sso_issuer), sso_subject = COALESCE($7, sso_subject)
+             sso_issuer = COALESCE($6, sso_issuer), sso_subject = COALESCE($7, sso_subject),
+             email = NULLIF(COALESCE($8, email), '')
          WHERE name = $1",
     )
     .bind(&name)
@@ -253,6 +268,7 @@ pub async fn update_user(
     .bind(&password_hash)
     .bind(issuer)
     .bind(&body.sso_subject)
+    .bind(&body.email)
     .execute(&mut *tx)
     .await
     .map_err(|error| taken(error, "another account is linked to this identity"))?;
@@ -267,6 +283,7 @@ pub async fn update_user(
     let details = json!({
         "user": name,
         "display_name": body.display_name,
+        "email_set": body.email.is_some(),
         "administrator": body.administrator,
         "disabled": body.disabled,
         "password_set": password_hash.is_some(),
@@ -406,6 +423,7 @@ pub async fn delete_group(
                  UNION ALL SELECT access FROM documents
                  UNION ALL SELECT acl FROM dossiers
                  UNION ALL SELECT access FROM dossier_entries
+                 UNION ALL SELECT access FROM connections
                  UNION ALL SELECT value FROM settings WHERE key = 'status_policy'
              ) all_rules
              WHERE jsonb_path_exists(rules, '$.** ? (@.group == $name)',
@@ -416,7 +434,7 @@ pub async fn delete_group(
     .await?;
     if in_use {
         return Err(ApiError::Conflict(
-            "this group still has rights on folders, documents, or dossiers".into(),
+            "this group still has rights on folders, documents, dossiers, or connections".into(),
         ));
     }
     sqlx::query("DELETE FROM groups WHERE name = $1")

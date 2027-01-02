@@ -32,7 +32,7 @@ use sqlx::PgConnection;
 use strata_common::cookie;
 
 use crate::error::ApiError;
-use crate::{AppState, accounts, audit, login};
+use crate::{AppState, accounts, audit, login, mail};
 
 /// Remembers a sign-in in progress, in the browser that started it.
 const FLOW_COOKIE: &str = "strata_sso";
@@ -262,12 +262,18 @@ async fn complete(
         .name()
         .and_then(|name| name.get(None))
         .map(|name| name.as_str());
+    let email = claims
+        .email()
+        .filter(|_| claims.email_verified() != Some(false))
+        .map(|email| email.as_str())
+        .filter(|email| mail::check_address(email).is_ok());
     let groups = claims.additional_claims().0.get(&config.groups_claim);
     let person = Person {
         issuer: &config.issuer,
         subject: claims.subject().as_str(),
         name,
         display_name,
+        email,
         groups: group_names(groups),
     };
 
@@ -301,6 +307,7 @@ struct Person<'a> {
     subject: &'a str,
     name: Option<&'a str>,
     display_name: Option<&'a str>,
+    email: Option<&'a str>,
     groups: BTreeSet<String>,
 }
 
@@ -336,6 +343,7 @@ async fn account_for(
             let new = accounts::NewUser {
                 name: &name,
                 display_name: person.display_name.unwrap_or(&name),
+                email: person.email,
                 password_hash: None,
                 administrator: false,
                 sso: Some((person.issuer, person.subject)),
@@ -362,6 +370,12 @@ async fn account_for(
             name
         }
     };
+    // An address somebody entered here stays.
+    sqlx::query("UPDATE users SET email = COALESCE(email, $2) WHERE name = $1")
+        .bind(&user)
+        .bind(person.email)
+        .execute(&mut *conn)
+        .await?;
     accounts::sync_sso_groups(conn, &user, &person.groups).await?;
     Ok(user)
 }

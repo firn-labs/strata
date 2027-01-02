@@ -16,8 +16,8 @@ use std::sync::Arc;
 use anyhow::Context;
 use strata_common::BackendLocation;
 use strata_server::{
-    AppState, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_PUBLIC_URL, MIGRATOR, OperatorKey, SCHEMA, SERVICE,
-    SsoConfig, StorageBackend, app,
+    AppState, DEFAULT_MAX_UPLOAD_BYTES, DEFAULT_PUBLIC_URL, MIGRATOR, MailConfig, MailEncryption,
+    MailLanguage, OperatorKey, SCHEMA, SERVICE, SsoConfig, StorageBackend, Tesseract, app,
 };
 use strata_storage::LocalFsProvider;
 
@@ -80,6 +80,43 @@ fn sso_config() -> anyhow::Result<Option<SsoConfig>> {
     }))
 }
 
+/// Sending e-mails, if a mail server is configured.
+fn mail_config() -> anyhow::Result<Option<MailConfig>> {
+    let Some(host) = setting("STRATA_SMTP_HOST") else {
+        return Ok(None);
+    };
+    let encryption = match setting("STRATA_SMTP_ENCRYPTION").as_deref() {
+        None | Some("starttls") => MailEncryption::StartTls,
+        Some("tls") => MailEncryption::Tls,
+        Some("none") => MailEncryption::None,
+        Some(_) => anyhow::bail!("STRATA_SMTP_ENCRYPTION must be starttls, tls, or none"),
+    };
+    let port = match (setting("STRATA_SMTP_PORT"), encryption) {
+        (Some(port), _) => port.parse().context("STRATA_SMTP_PORT must be a port")?,
+        (None, MailEncryption::StartTls) => 587,
+        (None, MailEncryption::Tls) => 465,
+        (None, MailEncryption::None) => 25,
+    };
+    let (user, password) = (setting("STRATA_SMTP_USER"), setting("STRATA_SMTP_PASSWORD"));
+    anyhow::ensure!(
+        user.is_some() == password.is_some(),
+        "STRATA_SMTP_USER and STRATA_SMTP_PASSWORD belong together"
+    );
+    Ok(Some(MailConfig {
+        host,
+        port,
+        encryption,
+        user,
+        password,
+        from: setting("STRATA_MAIL_FROM").context("STRATA_SMTP_HOST needs STRATA_MAIL_FROM")?,
+        language: match setting("STRATA_MAIL_LANGUAGE").as_deref() {
+            None | Some("en") => MailLanguage::English,
+            Some("de") => MailLanguage::German,
+            Some(_) => anyhow::bail!("STRATA_MAIL_LANGUAGE must be en or de"),
+        },
+    }))
+}
+
 async fn serve() -> anyhow::Result<()> {
     // The operator-owned encryption key (STORE-04). There is no default:
     // content encrypted with a key nobody kept would be lost.
@@ -119,6 +156,17 @@ async fn serve() -> anyhow::Result<()> {
         tracing::info!(issuer = sso.issuer, "offering single sign-on");
         state = state.sso(sso);
     }
+    if let Some(mail) = mail_config()? {
+        tracing::info!(host = mail.host, "sending notifications by e-mail");
+        state = state.mail(mail).map_err(anyhow::Error::msg)?;
+    }
+    let languages = setting("STRATA_OCR_LANGUAGES").unwrap_or_else(|| "deu+eng".into());
+    if languages != "none" {
+        match Tesseract::find(&languages).await {
+            Ok(tesseract) => state = state.recognizer(Arc::new(tesseract)),
+            Err(reason) => tracing::warn!(reason, "no text recognition in scans"),
+        }
+    }
     anyhow::ensure!(
         state.operator_key_matches().await?,
         "STRATA_OPERATOR_KEY differs from the key this installation was set up with; \
@@ -141,6 +189,8 @@ async fn serve() -> anyhow::Result<()> {
 
     let state = Arc::new(state);
     tokio::spawn(strata_server::extract_texts(state.clone()));
+    tokio::spawn(strata_server::recognize_texts(state.clone()));
+    tokio::spawn(strata_server::send_mails(state.clone()));
     let app = app(state);
 
     let addr = std::env::var("STRATA_SERVER_ADDR").unwrap_or_else(|_| "0.0.0.0:8080".into());

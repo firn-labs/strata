@@ -79,6 +79,7 @@ pub async fn setup(
     let new = accounts::NewUser {
         name: &body.name,
         display_name: body.display_name.as_deref().unwrap_or(&body.name),
+        email: None,
         password_hash: Some(password_hash),
         administrator: true,
         sso: None,

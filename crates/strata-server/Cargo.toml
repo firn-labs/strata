@@ -14,14 +14,17 @@ strata-storage.workspace = true
 
 anyhow.workspace = true
 argon2.workspace = true
+async-trait.workspace = true
 axum.workspace = true
 bytes.workspace = true
 chacha20poly1305.workspace = true
 encoding_rs.workspace = true
 futures-util.workspace = true
+imagesize.workspace = true
 infer.workspace = true
 jiff.workspace = true
 jiff-sqlx.workspace = true
+lettre.workspace = true
 openidconnect.workspace = true
 quick-xml.workspace = true
 reqwest.workspace = true
@@ -34,6 +37,7 @@ tokio.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
+url.workspace = true
 uuid.workspace = true
 zip.workspace = true
 

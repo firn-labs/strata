@@ -7,9 +7,11 @@ COPY crates ./crates
 RUN cargo build --release -p strata-server
 
 FROM debian:trixie-slim
-# pdftotext reads the text of uploaded PDFs for the search.
+# pdftotext reads the text of uploaded PDFs for the search, Tesseract that of
+# scans.
 RUN apt-get update \
     && apt-get install -y --no-install-recommends poppler-utils \
+        tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 strata
 COPY --from=builder /app/target/release/strata-server /usr/local/bin/strata-server

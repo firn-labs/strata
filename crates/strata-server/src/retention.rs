@@ -27,15 +27,15 @@ use sqlx::PgConnection;
 use sqlx::types::Json as Jsonb;
 use strata_common::{
     Actor, CertificateId, DeletionCertificate, DeletionTrigger, DocumentAction, DocumentId,
-    DocumentStatus, ExpiryAction, RetentionDeadline, RetentionNotification, RetentionPlan,
-    RetentionSource,
+    DocumentStatus, ExpiryAction, NewNotification, NotificationKind, RetentionDeadline,
+    RetentionNotification, RetentionPlan, RetentionSource, Trustee,
 };
 
 use crate::access::Access;
 use crate::documents::{self, DocumentRecord};
 use crate::error::ApiError;
 use crate::identity::{Caller, Operator, Principal};
-use crate::{AppState, audit, content, placement, policy};
+use crate::{AppState, audit, content, notifications, placement, policy};
 
 /// A standard deadline of `days` retention, counted from `start`.
 pub(crate) fn deadline_from(start: Timestamp, days: u32) -> Timestamp {
@@ -303,8 +303,19 @@ async fn expire(
             .rows_affected();
             if added > 0 {
                 let details = json!({ "responsible": notification.responsible });
+                let news = NewNotification {
+                    to: vec![Trustee::User(notification.responsible.clone())],
+                    kind: NotificationKind::Retention,
+                    subject: String::new(),
+                    text: String::new(),
+                    document: Some(id),
+                    task: None,
+                    key: format!("retention:{id}"),
+                };
+                notifications::add(state, &mut tx, &news).await?;
                 audit::record(&mut tx, actor, "retention.notified", Some(id.0), details).await?;
                 tx.commit().await?;
+                state.new_notifications.notify_one();
                 outcome.notified.push(notification);
             }
         }

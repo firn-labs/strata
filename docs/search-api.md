@@ -9,8 +9,13 @@ more than `GET /documents` would.
 
 The server reads the text of uploaded files by itself, in the background and
 usually within seconds: PDF with a text layer, Word, Excel, PowerPoint and
-OpenDocument files, HTML, and plain text. It does not recognize text in
-images; scans need a workflow step that does (planned for 0.6).
+OpenDocument files, HTML, and plain text.
+
+Scans are next (CAPTURE-05): pages of a PDF that have no text of their own, and
+images (PNG, JPEG, TIFF, BMP, WebP), are recognized with Tesseract, in German and
+English unless `STRATA_OCR_LANGUAGES` says otherwise. That takes a few seconds per
+page and happens one document after the other, so that it does not hold up
+anything else. What can be read at once can also be found at once.
 
 `GET /documents/{id}` tells in `text` what became of it, and so does the filter
 `text:<outcome>`:
@@ -18,24 +23,31 @@ images; scans need a workflow step that does (planned for 0.6).
 | `text` | Meaning |
 | --- | --- |
 | `null` | There is no file. |
-| `pending` | Not read yet. |
+| `pending` | Not read yet, or not completely. |
 | `stored` | The text can be searched. |
-| `empty` | The file has no text, for example because it is a scan. |
+| `empty` | No text was found, for example in a photo. |
 | `unsupported` | There is no reader for this format. |
-| `failed` | The file is damaged, protected, or took too long. The server's log has the reason. |
+| `failed` | The file is damaged, protected, too large, or took too long. The server's log has the reason. |
 
 | Route | Purpose |
 | --- | --- |
 | `PUT /documents/{id}/text` | Store or replace the text (`{"text": "…"}`), for example from text recognition. Requires edit permission. It stays until the next version of the file. |
-| `GET /documents/{id}/text` | The stored text with `extracted_by` / `extracted_at`. The server signs as `text-extraction`. |
+| `GET /documents/{id}/text` | The stored text with `extracted_by` / `extracted_at`. The server signs as `text-extraction`. `recognized` tells that at least parts come from images and may have mistakes. |
 
 Extracted text lies in the database as it is, also for documents whose content
 is encrypted on the storage backend. Protect the database and its backups
 accordingly.
 
-PDFs are read by `pdftotext` (package `poppler-utils`), a separate process
-without access to the server's secrets. The container image includes it. Where
-it is missing, PDFs end up as `failed` and everything else works.
+PDFs are read by `pdftotext` and drawn by `pdftoppm` (package `poppler-utils`),
+text is recognized by `tesseract` (package `tesseract-ocr` and one per language).
+These are separate processes without access to the server's secrets, and nothing is
+written to disk. The container image includes them. Without `pdftotext`, PDFs end up
+as `failed`; without Tesseract, images as `unsupported` and scans as `empty`.
+
+The recognition is limited to 100 megapixels and 100 MB per image, 500 pages and an
+hour per document, and on Linux to 2 GB of memory. The file itself is never changed.
+Text that somebody supplied with `PUT` is not replaced either, not even if the
+recognition was already running.
 
 Fields (CAPTURE-08) live on the document: `keywords` (list), `metadata`
 (see [types-api.md](types-api.md)), and `folder`.

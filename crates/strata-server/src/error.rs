@@ -143,6 +143,10 @@ pub enum ApiError {
     #[error("{0}")]
     Sso(&'static str),
 
+    /// A system Strata is connected to does not answer.
+    #[error("the connection '{0}' does not work at the moment")]
+    Unreachable(String),
+
     // For rules that no caller needs to tell apart by type.
     #[error("{0}")]
     NotAllowed(&'static str),
@@ -203,6 +207,7 @@ impl ApiError {
             ApiError::WrongCredentials => StatusCode::UNAUTHORIZED,
             ApiError::TooManyAttempts => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Sso(_) => StatusCode::FORBIDDEN,
+            ApiError::Unreachable(_) => StatusCode::BAD_GATEWAY,
             ApiError::NotAllowed(_) => StatusCode::FORBIDDEN,
             ApiError::NotFound(_) => StatusCode::NOT_FOUND,
             ApiError::Conflict(_) => StatusCode::CONFLICT,
