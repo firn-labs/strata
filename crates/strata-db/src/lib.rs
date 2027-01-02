@@ -7,9 +7,9 @@ use std::str::FromStr;
 
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
-use sqlx::PgPool;
 use sqlx::migrate::Migrator;
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+use sqlx::{PgConnection, PgPool};
 
 /// Connect to `url`, working inside `schema`, and bring it up to date.
 ///
@@ -20,8 +20,7 @@ pub async fn connect(
     schema: &'static str,
     migrator: &Migrator,
 ) -> Result<PgPool, sqlx::Error> {
-    let options = PgConnectOptions::from_str(url)?.options([("search_path", schema)]);
-    let pool = PgPoolOptions::new().connect_with(options).await?;
+    let pool = open(url, schema).await?;
     // `schema` is a compile-time constant of the calling service.
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE SCHEMA IF NOT EXISTS {schema}"
@@ -30,6 +29,38 @@ pub async fn connect(
     .await?;
     migrator.run(&pool).await?;
     Ok(pool)
+}
+
+/// Connect to `url`, working inside `schema`, and leave everything as it is.
+pub async fn open(url: &str, schema: &'static str) -> Result<PgPool, sqlx::Error> {
+    let options = PgConnectOptions::from_str(url)?.options([("search_path", schema)]);
+    PgPoolOptions::new().connect_with(options).await
+}
+
+/// The newest migration `schema` has seen; `None` if there is no such schema.
+pub async fn migration_of(
+    conn: &mut PgConnection,
+    schema: &'static str,
+) -> Result<Option<i64>, sqlx::Error> {
+    let table = format!("{schema}._sqlx_migrations");
+    let exists: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        .bind(&table)
+        .fetch_one(&mut *conn)
+        .await?;
+    if !exists {
+        return Ok(None);
+    }
+    // `schema` is a compile-time constant of the caller.
+    sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT max(version) FROM {table}"
+    )))
+    .fetch_one(conn)
+    .await
+}
+
+/// The newest migration there is.
+pub fn latest_migration(migrator: &Migrator) -> i64 {
+    migrator.iter().map(|m| m.version).max().unwrap_or(0)
 }
 
 /// The current time in the precision PostgreSQL stores (microseconds), so a

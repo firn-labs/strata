@@ -8,18 +8,21 @@ RUN cargo build --release -p strata-server
 
 FROM debian:trixie-slim
 # pdftotext reads the text of uploaded PDFs for the search, Tesseract that of
-# scans.
+# scans. Backups are made with pg_dump, which must not be older than the
+# database; PostgreSQL's own repository has it for every version.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends poppler-utils \
+    && apt-get install -y --no-install-recommends ca-certificates postgresql-common \
+    && /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y \
+    && apt-get install -y --no-install-recommends poppler-utils postgresql-client-18 \
         tesseract-ocr tesseract-ocr-deu tesseract-ocr-eng \
     && rm -rf /var/lib/apt/lists/*
 RUN useradd --system --uid 10001 strata
 COPY --from=builder /app/target/release/strata-server /usr/local/bin/strata-server
-# For verifying the identity provider's certificate.
-COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
-# Content lives here; a volume mounted over it inherits the ownership.
-RUN mkdir -p /var/lib/strata && chown strata /var/lib/strata
-ENV STRATA_STORAGE_ROOT=/var/lib/strata/blobs
+# Content and backups live here; volumes mounted over them inherit the ownership.
+RUN mkdir -p /var/lib/strata /var/backups/strata \
+    && chown strata /var/lib/strata /var/backups/strata \
+    && chmod 700 /var/backups/strata
+ENV STRATA_STORAGE_ROOT=/var/lib/strata/blobs STRATA_BACKUP_DIR=/var/backups/strata
 USER strata
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s \
