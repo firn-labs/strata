@@ -7,9 +7,37 @@ use std::str::FromStr;
 
 use jiff::Timestamp;
 use serde::de::DeserializeOwned;
-use sqlx::migrate::Migrator;
+use sqlx::migrate::{MigrateError, Migrator};
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgConnection, PgPool};
+
+/// Why a service cannot work with its database.
+#[derive(Debug, thiserror::Error)]
+pub enum ConnectError {
+    #[error(transparent)]
+    Database(#[from] sqlx::Error),
+    /// Going on could damage data this program knows nothing about.
+    #[error(
+        "this database was already used by a newer version of Strata \
+         (its schema {schema} is at {found}, this program knows {known}). \
+         Nothing was changed. Start that version or a later one; to go back, \
+         restore a backup from before the upgrade, see docs/operations.md"
+    )]
+    Newer {
+        schema: &'static str,
+        found: i64,
+        known: i64,
+    },
+    #[error(
+        "upgrading the database failed; the schema {schema} is as the last successful step \
+         left it. To go back, restore the backup from before the upgrade, see docs/operations.md"
+    )]
+    Upgrade {
+        schema: &'static str,
+        #[source]
+        source: MigrateError,
+    },
+}
 
 /// Connect to `url`, working inside `schema`, and bring it up to date.
 ///
@@ -19,15 +47,31 @@ pub async fn connect(
     url: &str,
     schema: &'static str,
     migrator: &Migrator,
-) -> Result<PgPool, sqlx::Error> {
+) -> Result<PgPool, ConnectError> {
     let pool = open(url, schema).await?;
+    let known = latest_migration(migrator);
+    let mut conn = pool.acquire().await?;
+    if let Some(found) = migration_of(&mut conn, schema)
+        .await?
+        .filter(|found| *found > known)
+    {
+        return Err(ConnectError::Newer {
+            schema,
+            found,
+            known,
+        });
+    }
+    drop(conn);
     // `schema` is a compile-time constant of the calling service.
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "CREATE SCHEMA IF NOT EXISTS {schema}"
     )))
     .execute(&pool)
     .await?;
-    migrator.run(&pool).await?;
+    migrator
+        .run(&pool)
+        .await
+        .map_err(|source| ConnectError::Upgrade { schema, source })?;
     Ok(pool)
 }
 
