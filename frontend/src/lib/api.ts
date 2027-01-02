@@ -121,6 +121,7 @@ export interface Directory {
 export interface User {
 	name: string;
 	display_name: string;
+	email: string | null;
 	administrator: boolean;
 	disabled: boolean;
 	service: boolean;
@@ -132,6 +133,29 @@ export interface User {
 export interface Group {
 	name: string;
 	members: { user: string; from_sso: boolean }[];
+}
+
+/** Something a flow can talk to. */
+export interface Connection {
+	name: string;
+	url: string;
+	/** The rest is for administrators only. */
+	private_network?: boolean;
+	access?: Trustee[];
+	/** The names of the headers that are kept secret. */
+	secrets?: string[];
+}
+
+export interface Notification {
+	id: number;
+	kind: 'message' | 'task' | 'task_overdue' | 'task_escalated' | 'retention';
+	subject: string;
+	text: string;
+	task: string | null;
+	created_at: string;
+	read: boolean;
+	/** `null` also if we may not view it. */
+	document: { id: string; title: string } | null;
 }
 
 export class ApiError extends Error {
@@ -248,6 +272,7 @@ export const api = {
 		password?: string;
 		administrator: boolean;
 		sso_subject?: string;
+		email?: string;
 	}) => send<User>('POST', '/users', body),
 	updateUser: (
 		name: string,
@@ -257,6 +282,8 @@ export const api = {
 			administrator?: boolean;
 			disabled?: boolean;
 			sso_subject?: string;
+			/** Empty removes it. */
+			email?: string;
 		}
 	) => send<User>('PATCH', `/users/${part(name)}`, body),
 	groups: (fetch?: Fetch) => get<Group[]>('/groups', fetch),
@@ -283,6 +310,25 @@ export const api = {
 	updateType: (name: string, type: DocumentType) =>
 		send<DocumentType>('PUT', `/document-types/${part(name)}`, type),
 	deleteType: (name: string) => send<void>('DELETE', `/document-types/${part(name)}`),
+
+	connections: (fetch?: Fetch) => get<Connection[]>('/connections', fetch),
+	/** Secrets that are not mentioned stay, `null` removes one. */
+	setConnection: (
+		name: string,
+		body: {
+			url: string;
+			private_network: boolean;
+			access: Trustee[];
+			secrets: Record<string, string | null>;
+		}
+	) => send<Connection>('PUT', `/connections/${part(name)}`, body),
+	deleteConnection: (name: string) => send<void>('DELETE', `/connections/${part(name)}`),
+
+	/** Newest first; `before` is the last one of the page before. */
+	notifications: (page: { limit: number; before?: number }, fetch?: Fetch) =>
+		get<{ unread: number; notifications: Notification[] }>(`/notifications?${query(page)}`, fetch),
+	markRead: (which: { id: number } | { up_to: number }) =>
+		send<void>('POST', '/notifications/read', which),
 
 	search: (criteria: SearchCriteria & { limit: number; offset: number }, fetch?: Fetch) =>
 		get<{ total: number; hits: SearchHit[] }>(`/search?${query(criteria)}`, fetch),

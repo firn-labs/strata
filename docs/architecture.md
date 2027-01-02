@@ -60,12 +60,15 @@ API as everybody else, below the same address. Uploaded files are untrusted: the
 interface shows PDF (drawn by pdf.js), images, and text itself and offers
 everything else as a download; a content security policy keeps foreign code out.
 
-Three headline capabilities to come:
+Flows are built here as a diagram (Svelte Flow) or as a list, with the same settings
+next to both; either way it is the definition the engine runs. Who is asked for an
+approval finds it under "Your tasks", with the document beside the decision.
+
+Two headline capabilities to come:
 
 - **Interface builder**: teams compose their own views (dashboards, capture forms,
   E-Akte layouts) from prebuilt blocks without coding — with an escape hatch to real
   code. Candidate foundation: GrapesJS; decision pending a prototype.
-- **Flow editor**: drag-and-drop workflow building on Svelte Flow (xyflow).
 - **Document viewer/editor**: embedded via the **WOPI protocol** so Collabora Online
   or ONLYOFFICE render and edit office formats; annotations overlay the document
   without altering the stored original; PDF tooling via Stirling PDF.
@@ -113,3 +116,6 @@ sidecars. A desktop companion app may come later; the server is the product.
 | 22 | The server calls other systems for flows; the engine only asks for it | Secrets and the key they are encrypted with stay in one service, and so do the checks of where a call may go |
 | 23 | Allowed hosts and secrets are one thing, a connection | A secret cannot be sent to the wrong host if there is no way to say so |
 | 24 | E-mails have a title and a link, nothing else | They leave our control; whoever may no longer see a document should not find it in their mailbox |
+| 25 | Flows arrange themselves; definitions hold no positions | Nobody tidies up boxes, a flow looks the same to everybody, and imported ones need nothing extra |
+| 26 | The list is a full editor, not a fallback | Diagrams are hard to use by keyboard, by screen reader, and on a phone. Both show the same steps, so neither can lag behind |
+| 27 | The editor points out mistakes itself, the engine has the last word | People see what is missing while they work, in their language; only the engine's checks count |

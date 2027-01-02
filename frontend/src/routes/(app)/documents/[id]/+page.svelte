@@ -4,6 +4,7 @@
 	import { api, contentUrl, type Status } from '#lib/api.ts';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import DocumentDialog from '#lib/components/DocumentDialog.svelte';
+	import StartDialog from '#lib/components/flows/StartDialog.svelte';
 	import Icon from '#lib/components/Icon.svelte';
 	import Menu from '#lib/components/Menu.svelte';
 	import Preview from '#lib/components/Preview.svelte';
@@ -11,9 +12,12 @@
 	import VersionDialog from '#lib/components/VersionDialog.svelte';
 	import VersionLayers from '#lib/components/VersionLayers.svelte';
 	import { downloadName } from '#lib/files.ts';
+	import { startsByHand } from '#lib/flow.ts';
 	import { folderName } from '#lib/folders.ts';
 	import { i18n } from '#lib/i18n/index.svelte.ts';
+	import { notice } from '#lib/notice.svelte.ts';
 	import { missingFields } from '#lib/types.ts';
+	import { workflow, type Flow } from '#lib/workflow.ts';
 
 	let { data } = $props();
 	const t = $derived(i18n.t.document);
@@ -39,7 +43,7 @@
 	);
 	const outdated = $derived(shown !== undefined && shown.version !== doc.version);
 
-	type Open = 'version' | 'edit' | 'restore' | 'remove' | { to: Status };
+	type Open = 'version' | 'edit' | 'restore' | 'remove' | { to: Status } | { flows: Flow[] };
 	let dialog = $state<Open>();
 	let comment = $state('');
 	const close = () => (dialog = undefined);
@@ -64,6 +68,20 @@
 	const place = $derived(doc.folder ? folderName(doc.folder) : i18n.t.nav.unfiled);
 
 	const refresh = () => invalidate('strata:documents');
+
+	const menu = $derived([
+		{ label: t.startFlow, run: chooseFlow },
+		...(may('delete') ? [{ label: t.remove, run: () => (dialog = 'remove'), danger: true }] : [])
+	]);
+
+	async function chooseFlow() {
+		try {
+			const flows = await workflow.flows();
+			dialog = { flows: flows.filter((flow) => flow.enabled && startsByHand(flow)) };
+		} catch (error) {
+			notice.show(i18n.error(error), true);
+		}
+	}
 
 	async function restore() {
 		if (shown) await api.restore(doc.id, shown.version);
@@ -120,9 +138,7 @@
 				<Icon name="upload" />{t.newVersion}
 			</button>
 		{/if}
-		{#if may('delete')}
-			<Menu items={[{ label: t.remove, run: () => (dialog = 'remove'), danger: true }]} />
-		{/if}
+		<Menu items={menu} />
 	</div>
 </header>
 <!-- eslint-enable svelte/no-navigation-without-resolve -->
@@ -261,6 +277,8 @@
 	>
 		<p>{t.removeText(doc.title)}</p>
 	</Dialog>
+{:else if typeof dialog === 'object' && 'flows' in dialog}
+	<StartDialog flows={dialog.flows} names={data} document={doc.id} onclose={close} />
 {:else if typeof dialog === 'object'}
 	{const { to } = $derived(dialog)}
 	<Dialog
