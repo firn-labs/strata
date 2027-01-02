@@ -1,4 +1,4 @@
-/** Typed access to the server's API; see the pages in docs/. */
+/** Typed access to the server's API; see the pages in docs/. For flows, see workflow.ts. */
 
 export type Level = 'view' | 'edit' | 'manage';
 export type Status = 'draft' | 'in_use' | 'archived' | 'deletable';
@@ -139,11 +139,14 @@ export class ApiError extends Error {
 	readonly status: number;
 	/** The rules of a type or folder do not allow this. */
 	readonly unfit: boolean;
+	/** Everything that is wrong with a flow. */
+	readonly problems: string[];
 
-	constructor(status: number, message: string, unfit = false) {
+	constructor(status: number, message: string, unfit = false, problems: string[] = []) {
 		super(message);
 		this.status = status;
 		this.unfit = unfit;
+		this.problems = problems;
 	}
 }
 
@@ -158,15 +161,17 @@ export function whenSignedOut(callback: () => void) {
 function failure(status: number, body: string, path: string): ApiError {
 	let message = '';
 	let unfit = false;
+	let problems: string[] = [];
 	try {
 		const answer = JSON.parse(body);
 		message = answer.error ?? '';
 		unfit = 'fields' in answer || 'doc_types' in answer;
+		problems = answer.problems ?? [];
 	} catch {
 		// A proxy answered in place of the server.
 	}
 	if (status === 401 && !path.startsWith('/auth/')) onSignedOut();
-	return new ApiError(status, message, unfit);
+	return new ApiError(status, message, unfit, problems);
 }
 
 async function request(
@@ -175,12 +180,13 @@ async function request(
 	{
 		body,
 		fetch: send = fetch,
-		signal
-	}: { body?: unknown; fetch?: Fetch; signal?: AbortSignal } = {}
+		signal,
+		base = '/api'
+	}: { body?: unknown; fetch?: Fetch; signal?: AbortSignal; base?: string } = {}
 ): Promise<Response> {
 	let response: Response;
 	try {
-		response = await send(`/api${path}`, {
+		response = await send(`${base}${path}`, {
 			method,
 			signal,
 			headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
@@ -194,18 +200,24 @@ async function request(
 	return response;
 }
 
-async function get<T>(path: string, fetch?: Fetch): Promise<T> {
-	return (await request('GET', path, { fetch })).json();
+/** Requests for JSON to the service below `base`. */
+export function connect(base: string) {
+	return {
+		async get<T>(path: string, fetch?: Fetch): Promise<T> {
+			return (await request('GET', path, { fetch, base })).json();
+		},
+		async send<T>(method: string, path: string, body?: unknown): Promise<T> {
+			const response = await request(method, path, { body, base });
+			return response.status === 204 ? (undefined as T) : response.json();
+		}
+	};
 }
 
-async function send<T>(method: string, path: string, body?: unknown): Promise<T> {
-	const response = await request(method, path, { body });
-	return response.status === 204 ? (undefined as T) : response.json();
-}
+const { get, send } = connect('/api');
 
 const part = encodeURIComponent;
 
-function query(values: object): string {
+export function query(values: object): string {
 	return new URLSearchParams(
 		Object.entries(values)
 			.filter(([, value]) => value !== undefined && value !== '')

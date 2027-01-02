@@ -183,13 +183,27 @@ to a file with all trusted certificates.
 ## The workflow engine
 
 The engine is known to the server as the user `workflow`, by a token both
-services are given as `STRATA_WORKFLOW_TOKEN`. It may read `GET /events/status`
+services are given as `STRATA_WORKFLOW_TOKEN`. It may read the event feed
 and run the retention sweep, but sees documents only where `workflow` has been
 granted access, like anybody else.
 
-Flows have no permissions of their own yet (WORKFLOW-03): everyone signed in can
-see, create, and run them, and read the traces of their runs. Importing is for
-administrators.
+**On behalf of people.** Flows act with the rights of the person responsible for
+them (see [workflow-api.md](workflow-api.md)). The engine names that person in the
+header `x-strata-on-behalf-of`, and the run in `x-strata-run`. The server then
+applies that person's current rights, without those of an administrator. It accepts
+this from the engine's token only, and only for what flows need: reading and
+changing a document (`GET` and `PATCH /documents/{id}`), changing its status, and
+searching. If the person has no active account, the answer is `403` with
+`"reason": "person_unavailable"`. The audit trail shows the person as `actor`, the
+engine as `via`, and the `run`.
+
+**The event feed.** `GET /events?after=<seq>&limit=<n>` tells what happened to
+documents, oldest first: `filed` in a folder, or `status_changed`. Each entry has the
+document, its folder and type at that time, who did it, and which run caused it, if
+one did. `latest` is the number of the newest entry. Administrators can read it as
+well. `GET /events/status` has changes of status only, in the shape it always had.
+
+Who may run and edit a flow is decided by the flow's own access list.
 
 ## Upgrading from 0.2
 

@@ -40,13 +40,16 @@ The only component with access to storage media. Responsibilities:
 
 Departments automate document handling without code:
 
-- Flows are **JSON graph definitions** (trigger / step / condition nodes + edges) —
-  see `crates/strata-workflow/src/flow.rs`. The same structure powers the graphical,
+- Flows are **JSON graph definitions** (trigger / step / condition / approval nodes +
+  edges) — see [workflow-api.md](workflow-api.md) and `crates/strata-workflow/src/flow.rs`. The same structure powers the graphical,
   textual, and semantic representations.
 - The **visual editor lives in the frontend** (Svelte Flow); this service stores,
   validates, versions, exports, and executes definitions.
 - Every execution is **logged step-by-step** (Protokollierung während der Ausführung).
-- Flow permissions: who may create, edit, and run each flow.
+- Runs are kept in the database and saved after every step, so they go on after a
+  restart and can wait for people for weeks.
+- Flow permissions: who may edit and run each flow. A flow itself acts with the rights
+  of the person responsible for it.
 - Steps call the core server's API for all document operations; integration steps can
   call external tools (e.g. Stirling PDF) over HTTP.
 
@@ -102,3 +105,7 @@ sidecars. A desktop companion app may come later; the server is the product.
 | 14 | Mandatory details come from the type, and folders say which types they take | Rules sit where people file. A draft outside any folder may stay incomplete, so nobody has to invent values |
 | 15 | PostgreSQL's own indexes for search, kept up to date by triggers | No second system to run and to keep in step; fast enough for 100,000 documents (see [search-api.md](search-api.md)) |
 | 16 | The server reads text from files itself; recognizing text in scans is a workflow step | Search works without setting anything up. Recognition is slow, needs choices, and not everybody needs it |
+| 17 | A flow acts with the current rights of one person: whoever last changed what it does | With rights of its own, editing a flow would be a way around folder permissions. The server checks each step, so lost rights count at once |
+| 18 | Runs are rows in PostgreSQL, claimed with a lease and saved after every step | No message broker to run. A step may happen twice after a crash, so steps check first whether there is anything left to do |
+| 19 | The engine reads the server's event feed at its own pace | The server works without the engine, and nothing is lost while the engine is down. The price is a delay of a second or two |
+| 20 | No flow starts again because of its own doing | Stops endless loops by rule instead of by a limit that is hit after the damage |

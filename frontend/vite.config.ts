@@ -11,11 +11,15 @@ for (const part of ['cmaps', 'iccs', 'standard_fonts', 'wasm']) {
 }
 
 const server = process.env.STRATA_SERVER ?? 'http://localhost:8080';
+const workflow = process.env.STRATA_WORKFLOW ?? 'http://localhost:8081';
 
 export default defineConfig({
 	server: {
 		// In the compose stack, the proxy does this.
-		proxy: { '/api': { target: server, rewrite: (path) => path.replace(/^\/api/, '') } }
+		proxy: {
+			'/api': { target: server, rewrite: (path) => path.replace(/^\/api/, '') },
+			'/workflow': { target: workflow, rewrite: (path) => path.replace(/^\/workflow/, '') }
+		}
 	},
 	plugins: [
 		tailwindcss(),
