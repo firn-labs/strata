@@ -9,9 +9,10 @@
 //! only binds the listener.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context;
-use strata_workflow::{AppState, MIGRATOR, SCHEMA, SERVICE, app};
+use strata_workflow::{AppState, MIGRATOR, SCHEMA, SERVICE, app, run_engine};
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -28,14 +29,15 @@ async fn main() -> anyhow::Result<()> {
         .context("cannot open the database")?;
     let server_url =
         std::env::var("STRATA_SERVER_URL").unwrap_or_else(|_| "http://localhost:8080".into());
-    let state = AppState::new(pool, &server_url)?;
+    let token = std::env::var("STRATA_WORKFLOW_TOKEN")
+        .ok()
+        .filter(|token| !token.is_empty());
+    let state = Arc::new(AppState::new(pool, &server_url, token.as_deref())?);
 
-    // The engine's own identity, for acting on documents. Checked now, so
-    // that a wrong token shows up at the start and not in the first flow.
-    if let Ok(token) = std::env::var("STRATA_WORKFLOW_TOKEN")
-        && !token.is_empty()
-    {
-        match state.own_identity(&token).await {
+    // Checked now, so that a wrong token shows up at the start and not in the
+    // first flow.
+    if token.is_some() {
+        match state.own_identity().await {
             Ok(Some(identity)) => tracing::info!(user = identity.user, "known to the server"),
             Ok(None) => anyhow::bail!(
                 "the core server does not accept STRATA_WORKFLOW_TOKEN; \
@@ -43,14 +45,19 @@ async fn main() -> anyhow::Result<()> {
             ),
             Err(error) => tracing::warn!(%error, "the core server cannot be reached yet"),
         }
+    } else {
+        tracing::warn!("STRATA_WORKFLOW_TOKEN is not set; flows cannot start or do anything");
     }
-    let app = app(Arc::new(state));
 
     let addr = std::env::var("STRATA_WORKFLOW_ADDR").unwrap_or_else(|_| "0.0.0.0:8081".into());
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!(%addr, "{SERVICE} listening");
-    axum::serve(listener, app)
+    let engine = tokio::spawn(run_engine(state.clone(), strata_db::shutdown_requested()));
+    axum::serve(listener, app(state))
         .with_graceful_shutdown(strata_db::shutdown_requested())
         .await?;
+    // Steps in progress take at most this long. If they are cut off, they are
+    // done again after the next start.
+    let _ = tokio::time::timeout(Duration::from_secs(25), engine).await;
     Ok(())
 }

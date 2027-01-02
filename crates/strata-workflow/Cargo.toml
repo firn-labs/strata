@@ -13,7 +13,9 @@ strata-db.workspace = true
 
 anyhow.workspace = true
 axum.workspace = true
-jiff.workspace = true
+# Schedules name time zones, which the container image does not know.
+jiff = { workspace = true, features = ["tzdb-bundle-always"] }
+jiff-sqlx.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -25,5 +27,9 @@ tracing-subscriber.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# The tests run against the real core server and share its test accounts.
+strata-server.workspace = true
+
 http-body-util.workspace = true
+sha2.workspace = true
 tower.workspace = true

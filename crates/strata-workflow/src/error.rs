@@ -11,14 +11,19 @@ use crate::flow::FlowId;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ApiError {
+    /// Also returned when a flow exists but the caller may not see it.
     #[error("flow {0} was not found")]
     FlowNotFound(FlowId),
 
     #[error("run {0} was not found")]
     RunNotFound(RunId),
 
-    #[error("flow definition is invalid: {0}")]
-    InvalidFlow(String),
+    /// Also returned when a task is somebody else's.
+    #[error("task {0} was not found")]
+    TaskNotFound(uuid::Uuid),
+
+    #[error("flow definition is invalid: {}", .0.join("; "))]
+    InvalidFlow(Vec<String>),
 
     #[error("node {node:?} cannot start a run: {reason}")]
     NotATrigger { node: String, reason: &'static str },
@@ -45,6 +50,12 @@ pub enum ApiError {
     #[error("{0}")]
     NotAllowed(&'static str),
 
+    #[error("{0}")]
+    Conflict(String),
+
+    #[error("{0}")]
+    Invalid(String),
+
     /// Without the core server, nobody can be identified.
     #[error("the core server cannot be reached")]
     ServerUnavailable,
@@ -65,6 +76,7 @@ impl ApiError {
         match self {
             ApiError::FlowNotFound(_) => StatusCode::NOT_FOUND,
             ApiError::RunNotFound(_) => StatusCode::NOT_FOUND,
+            ApiError::TaskNotFound(_) => StatusCode::NOT_FOUND,
             ApiError::InvalidFlow(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::NotATrigger { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::InvalidImport(_) => StatusCode::UNPROCESSABLE_ENTITY,
@@ -73,6 +85,8 @@ impl ApiError {
             ApiError::Database(_) => StatusCode::INTERNAL_SERVER_ERROR,
             ApiError::Unauthenticated(_) => StatusCode::UNAUTHORIZED,
             ApiError::NotAllowed(_) => StatusCode::FORBIDDEN,
+            ApiError::Conflict(_) => StatusCode::CONFLICT,
+            ApiError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::ServerUnavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
@@ -80,10 +94,10 @@ impl ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        (
-            self.status_code(),
-            Json(json!({ "error": self.to_string() })),
-        )
-            .into_response()
+        let mut body = json!({ "error": self.to_string() });
+        if let ApiError::InvalidFlow(problems) = &self {
+            body["problems"] = json!(problems);
+        }
+        (self.status_code(), Json(body)).into_response()
     }
 }
