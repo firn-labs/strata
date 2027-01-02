@@ -29,6 +29,7 @@ impl Identity {
         Actor {
             user: self.user,
             groups: self.groups,
+            via: None,
         }
     }
 }

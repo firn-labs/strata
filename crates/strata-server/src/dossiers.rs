@@ -220,7 +220,7 @@ pub async fn create(
     .await?;
     let details = json!({ "name": record.name });
     let subject = Some(record.id.0);
-    audit::record(&mut tx, &record.owner, "dossier.created", subject, details).await?;
+    audit::record(&mut tx, &actor, "dossier.created", subject, details).await?;
     tx.commit().await?;
 
     Ok((StatusCode::CREATED, Json(view)))
@@ -297,7 +297,7 @@ pub async fn update(
 
     save(&mut tx, &record).await?;
     let details = json!({ "name": record.name, "metadata": record.metadata });
-    audit::record(&mut tx, &actor.user, "dossier.updated", Some(id.0), details).await?;
+    audit::record(&mut tx, &actor, "dossier.updated", Some(id.0), details).await?;
     tx.commit().await?;
 
     Ok(Json(record.view_for(&actor)))
@@ -323,14 +323,7 @@ pub async fn replace_acl(
 
     save(&mut tx, &record).await?;
     let details = json!({ "from": previous, "to": record.acl });
-    audit::record(
-        &mut tx,
-        &actor.user,
-        "dossier.acl_replaced",
-        Some(id.0),
-        details,
-    )
-    .await?;
+    audit::record(&mut tx, &actor, "dossier.acl_replaced", Some(id.0), details).await?;
     tx.commit().await?;
 
     Ok(Json(record.view_for(&actor)))
@@ -407,14 +400,7 @@ pub async fn add_entry(
     record.entries.push(entry);
     record.updated_at = now;
     save(&mut tx, &record).await?;
-    audit::record(
-        &mut tx,
-        &actor.user,
-        "dossier.entry_added",
-        Some(id.0),
-        details,
-    )
-    .await?;
+    audit::record(&mut tx, &actor, "dossier.entry_added", Some(id.0), details).await?;
     tx.commit().await?;
 
     Ok((StatusCode::CREATED, Json(record.view_for(&actor))))
@@ -445,7 +431,7 @@ pub async fn remove_entry(
     let details = json!({ "entry": entry_id, "reference": entry.reference });
     audit::record(
         &mut tx,
-        &actor.user,
+        &actor,
         "dossier.entry_removed",
         Some(id.0),
         details,
@@ -491,7 +477,7 @@ pub async fn set_entry_access(
     record.updated_at = strata_db::now();
     save(&mut tx, &record).await?;
     let action = "dossier.entry_access_set";
-    audit::record(&mut tx, &actor.user, action, Some(id.0), details).await?;
+    audit::record(&mut tx, &actor, action, Some(id.0), details).await?;
     tx.commit().await?;
 
     Ok(Json(record.view_for(&actor)))

@@ -136,7 +136,7 @@ pub async fn list(
     State(state): State<Arc<AppState>>,
     caller: Caller,
 ) -> Result<Json<Vec<FolderView>>, ApiError> {
-    let actor = caller.identity.clone().into_actor();
+    let actor = caller.actor();
     let mut conn = state.pool.acquire().await?;
     let access = Access::everywhere(&mut conn, &actor).await?;
     let rows: Vec<(Uuid, String, Option<Vec<String>>)> =
@@ -184,7 +184,7 @@ pub async fn show(
     caller: Caller,
     Path(id): Path<Uuid>,
 ) -> Result<Json<FolderDetails>, ApiError> {
-    let actor = caller.identity.clone().into_actor();
+    let actor = caller.actor();
     let mut conn = state.pool.acquire().await?;
     let folder = load_managed(&mut conn, &caller, &actor, id, false).await?;
     Ok(Json(folder))
@@ -205,7 +205,7 @@ pub async fn create(
     caller: Caller,
     Json(body): Json<CreateFolder>,
 ) -> Result<(StatusCode, Json<FolderDetails>), ApiError> {
-    let actor = caller.identity.clone().into_actor();
+    let actor = caller.actor();
     let path = normalize_folder(&body.path)?;
     let mut tx = state.pool.begin().await?;
     lock_tree(&mut tx).await?;
@@ -239,7 +239,7 @@ pub async fn create(
     .map_err(|error| accounts::taken(error, "this folder already exists"))?;
     let details = json!({ "path": folder.path, "access": folder.access });
     let subject = Some(folder.id);
-    audit::record(&mut tx, &actor.user, "folder.created", subject, details).await?;
+    audit::record(&mut tx, &actor, "folder.created", subject, details).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(folder)))
 }
@@ -258,7 +258,7 @@ pub async fn relocate(
     Path(id): Path<Uuid>,
     Json(body): Json<MoveFolder>,
 ) -> Result<Json<FolderDetails>, ApiError> {
-    let actor = caller.identity.clone().into_actor();
+    let actor = caller.actor();
     let to = normalize_folder(&body.path)?;
     let mut tx = state.pool.begin().await?;
     let folder = load_managed(&mut tx, &caller, &actor, id, true).await?;
@@ -287,7 +287,7 @@ pub async fn relocate(
     .await
     .map_err(|error| accounts::taken(error, "there is already a folder with this path"))?;
     let details = json!({ "from": from, "to": to });
-    audit::record(&mut tx, &actor.user, "folder.moved", Some(id), details).await?;
+    audit::record(&mut tx, &actor, "folder.moved", Some(id), details).await?;
     tx.commit().await?;
     Ok(Json(FolderDetails {
         id,
@@ -303,7 +303,7 @@ pub async fn delete(
     caller: Caller,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
-    let actor = caller.identity.clone().into_actor();
+    let actor = caller.actor();
     let mut tx = state.pool.begin().await?;
     let folder = load_managed(&mut tx, &caller, &actor, id, true).await?;
     sqlx::query("DELETE FROM folders WHERE id = $1")
@@ -317,7 +317,7 @@ pub async fn delete(
             _ => error.into(),
         })?;
     let details = json!({ "path": folder.path });
-    audit::record(&mut tx, &actor.user, "folder.deleted", Some(id), details).await?;
+    audit::record(&mut tx, &actor, "folder.deleted", Some(id), details).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -330,7 +330,7 @@ pub async fn set_access(
     Path(id): Path<Uuid>,
     Json(list): Json<Option<AccessList>>,
 ) -> Result<Json<FolderDetails>, ApiError> {
-    let actor = caller.identity.clone().into_actor();
+    let actor = caller.actor();
     let mut tx = state.pool.begin().await?;
     let mut folder = load_managed(&mut tx, &caller, &actor, id, true).await?;
     if let Some(list) = &list {
@@ -344,7 +344,7 @@ pub async fn set_access(
     let previous = std::mem::replace(&mut folder.access, list);
     let details = json!({ "path": folder.path, "from": previous, "to": folder.access });
     let action = "folder.access_set";
-    audit::record(&mut tx, &actor.user, action, Some(id), details).await?;
+    audit::record(&mut tx, &actor, action, Some(id), details).await?;
     tx.commit().await?;
     Ok(Json(folder))
 }
@@ -358,7 +358,7 @@ pub async fn set_doc_types(
     Path(id): Path<Uuid>,
     Json(types): Json<Option<Vec<String>>>,
 ) -> Result<Json<FolderDetails>, ApiError> {
-    let actor = caller.identity.clone().into_actor();
+    let actor = caller.actor();
     let mut tx = state.pool.begin().await?;
     let mut folder = load_managed(&mut tx, &caller, &actor, id, true).await?;
     for name in types.iter().flatten() {
@@ -372,7 +372,7 @@ pub async fn set_doc_types(
     let previous = std::mem::replace(&mut folder.doc_types, types);
     let details = json!({ "path": folder.path, "from": previous, "to": folder.doc_types });
     let action = "folder.doc_types_set";
-    audit::record(&mut tx, &actor.user, action, Some(id), details).await?;
+    audit::record(&mut tx, &actor, action, Some(id), details).await?;
     tx.commit().await?;
     Ok(Json(folder))
 }

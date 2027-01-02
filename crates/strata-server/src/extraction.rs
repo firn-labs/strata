@@ -24,6 +24,7 @@ use sqlx::PgConnection;
 use strata_common::DocumentId;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+use crate::audit;
 use crate::documents::{self, DocumentRecord, ExtractedText};
 use crate::error::ApiError;
 use crate::{AppState, content};
@@ -206,7 +207,8 @@ async fn finish(
             extracted_by: ACTOR.into(),
             extracted_at: strata_db::now(),
         };
-        documents::store_text(&mut tx, id, &extracted).await?;
+        let by = audit::Author::only(ACTOR);
+        documents::store_text(&mut tx, id, &extracted, by).await?;
     }
     tx.commit().await?;
     Ok(())

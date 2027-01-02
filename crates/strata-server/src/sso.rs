@@ -351,7 +351,14 @@ async fn account_for(
                 other => other?,
             }
             let details = json!({ "user": name, "sso_subject": person.subject });
-            audit::record(&mut *conn, &name, "user.created", None, details).await?;
+            audit::record(
+                &mut *conn,
+                audit::Author::only(&name),
+                "user.created",
+                None,
+                details,
+            )
+            .await?;
             name
         }
     };

@@ -74,10 +74,21 @@ pub enum Trustee {
 ///
 /// Deliberately identity-provider-agnostic: the server fills this from its
 /// authentication layer, the policy only matches names.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Actor {
     pub user: String,
     pub groups: Vec<String>,
+    /// Set when a Strata service acts for this person.
+    pub via: Option<Via>,
+}
+
+/// The service acting on somebody's behalf. It does not change what is
+/// allowed; the audit trail names it next to the person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Via {
+    pub service: String,
+    /// The workflow run this is part of.
+    pub run: Option<uuid::Uuid>,
 }
 
 /// How an actor relates to the object a rule is checked for.
@@ -223,6 +234,7 @@ mod tests {
         Actor {
             user: "alice".into(),
             groups: vec!["accounting".into()],
+            ..Actor::default()
         }
     }
 

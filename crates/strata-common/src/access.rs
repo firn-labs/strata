@@ -64,6 +64,7 @@ mod tests {
             list.level(&Actor {
                 user: user.into(),
                 groups: vec![group.into()],
+                ..Actor::default()
             })
         };
         assert_eq!(level("bob", "legal"), Some(AccessLevel::View));
@@ -72,7 +73,7 @@ mod tests {
         assert_eq!(
             AccessList::default().level(&Actor {
                 user: "lea".into(),
-                groups: vec![]
+                ..Actor::default()
             }),
             None
         );

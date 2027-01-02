@@ -6,7 +6,8 @@
 
 use std::sync::Arc;
 
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, MatchedPath};
+use axum::http::Method;
 use axum::http::header::{AUTHORIZATION, COOKIE, HOST, ORIGIN};
 use axum::http::request::Parts;
 use chacha20poly1305::aead::OsRng;
@@ -15,7 +16,9 @@ use jiff::{SignedDuration, Timestamp};
 use jiff_sqlx::ToSqlx;
 use sha2::{Digest, Sha256};
 use sqlx::{PgConnection, PgPool};
-use strata_common::{Actor, Identity, SESSION_COOKIE, bearer_token, cookie, is_cross_origin};
+use strata_common::{
+    Actor, Identity, ON_BEHALF_OF, RUN, SESSION_COOKIE, Via, bearer_token, cookie, is_cross_origin,
+};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -34,12 +37,33 @@ pub const WORKFLOW_USER: &str = "workflow";
 
 /// The caller with everything known about the token used.
 pub struct Caller {
+    /// Whose rights count.
     pub identity: Identity,
+    /// The service making the request for them, if it is not their own.
+    pub via: Option<Via>,
     pub token: Uuid,
     /// Signed in through a browser session, not with an API token.
     pub session: bool,
     pub via_sso: bool,
 }
+
+impl Caller {
+    pub fn actor(&self) -> Actor {
+        Actor {
+            via: self.via.clone(),
+            ..self.identity.clone().into_actor()
+        }
+    }
+}
+
+/// What a service may do for somebody else: what the steps of a workflow
+/// need, and nothing that concerns accounts or rights.
+const DELEGABLE: [(Method, &str); 4] = [
+    (Method::GET, "/documents/{id}"),
+    (Method::PATCH, "/documents/{id}"),
+    (Method::POST, "/documents/{id}/status"),
+    (Method::GET, "/search"),
+];
 
 /// The authenticated caller, as the permission rules see them.
 pub struct Principal(pub Actor);
@@ -219,10 +243,66 @@ async fn identify(pool: &PgPool, token: &str) -> Result<Option<Caller>, ApiError
             administrator: row.administrator,
             service: row.service,
         },
+        via: None,
         token: row.id,
         session: row.kind == "session",
         via_sso: row.via_sso,
     }))
+}
+
+/// The person `service` acts for, with the rights they have right now.
+///
+/// Being an administrator does not count: no step needs it, and an engine
+/// that was broken into should not get at accounts.
+async fn delegate(
+    parts: &Parts,
+    pool: &PgPool,
+    service: Caller,
+    person: &str,
+) -> Result<Caller, ApiError> {
+    if service.identity.user != WORKFLOW_USER {
+        return Err(ApiError::NotAllowed(
+            "only the workflow engine acts on behalf of others",
+        ));
+    }
+    let path = parts.extensions.get::<MatchedPath>();
+    if !DELEGABLE.iter().any(|(method, route)| {
+        parts.method == *method && path.is_some_and(|p| p.as_str() == *route)
+    }) {
+        return Err(ApiError::NotAllowed(
+            "this cannot be done on behalf of others",
+        ));
+    }
+    let run = match parts.headers.get(RUN) {
+        None => None,
+        Some(value) => Some(
+            value
+                .to_str()
+                .ok()
+                .and_then(|text| text.parse().ok())
+                .ok_or_else(|| ApiError::Invalid(format!("{RUN} must be the ID of a run")))?,
+        ),
+    };
+    let mut conn = pool.acquire().await?;
+    let active: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM users WHERE name = $1 AND NOT disabled AND NOT service)",
+    )
+    .bind(person)
+    .fetch_one(&mut *conn)
+    .await?;
+    if !active {
+        return Err(ApiError::PersonUnavailable(person.to_owned()));
+    }
+    let mut identity = of_user(&mut conn, person).await?;
+    identity.administrator = false;
+    Ok(Caller {
+        identity,
+        via: Some(Via {
+            service: service.identity.user,
+            run,
+        }),
+        ..service
+    })
 }
 
 impl FromRequestParts<Arc<AppState>> for Caller {
@@ -258,9 +338,16 @@ impl FromRequestParts<Arc<AppState>> for Caller {
             Some(token) => identify(&state.pool, token).await?,
             None => None,
         };
-        caller.ok_or(ApiError::Unauthenticated(
+        let caller = caller.ok_or(ApiError::Unauthenticated(
             "sign in, or send an API token as 'Authorization: Bearer <token>'",
-        ))
+        ))?;
+        match parts.headers.get(ON_BEHALF_OF) {
+            None => Ok(caller),
+            Some(person) => {
+                let person = person.to_str().unwrap_or_default();
+                delegate(parts, &state.pool, caller, person).await
+            }
+        }
     }
 }
 
@@ -272,7 +359,7 @@ impl FromRequestParts<Arc<AppState>> for Principal {
         state: &Arc<AppState>,
     ) -> Result<Self, Self::Rejection> {
         let caller = Caller::from_request_parts(parts, state).await?;
-        Ok(Principal(caller.identity.into_actor()))
+        Ok(Principal(caller.actor()))
     }
 }
 
@@ -287,7 +374,7 @@ impl FromRequestParts<Arc<AppState>> for Administrator {
         if !caller.identity.administrator {
             return Err(ApiError::NotAllowed("this requires an administrator"));
         }
-        Ok(Administrator(caller.identity.into_actor()))
+        Ok(Administrator(caller.actor()))
     }
 }
 
@@ -304,6 +391,6 @@ impl FromRequestParts<Arc<AppState>> for Operator {
                 "this requires an administrator or a Strata service",
             ));
         }
-        Ok(Operator(caller.identity.into_actor()))
+        Ok(Operator(caller.actor()))
     }
 }

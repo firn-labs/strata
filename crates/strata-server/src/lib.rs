@@ -15,7 +15,8 @@
 //!   `POST /documents/{id}/status`.
 //! - Status-based permissions, configurable at runtime (ACCESS-10 ×
 //!   ACCESS-09): `GET`/`PUT /policy/status`.
-//! - Status-change event feed for workflow triggers (WORKFLOW-08):
+//! - Event feed for workflow triggers (WORKFLOW-08), and acting on behalf of
+//!   people for the workflow engine: `GET /events?after=<seq>`,
 //!   `GET /events/status?after=<seq>`.
 //! - Dossiers ("E-Akte") that group documents by reference, with own
 //!   metadata, external references, per-dossier ACLs, and per-entry access
@@ -346,7 +347,8 @@ pub fn app(state: std::sync::Arc<AppState>) -> Router {
             "/retention/notifications",
             get(retention::notifications_list),
         )
-        .route("/events/status", get(events::list))
+        .route("/events", get(events::list))
+        .route("/events/status", get(events::list_status))
         .route("/search", get(search::search))
         .route("/search/folders", get(search::folders))
         .route("/search/timeline", get(search::timeline))

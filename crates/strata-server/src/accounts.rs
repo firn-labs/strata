@@ -197,7 +197,7 @@ pub async fn create_user(
     };
     insert(&mut tx, new).await?;
     let details = json!({ "user": body.name, "administrator": body.administrator });
-    audit::record(&mut tx, &actor.user, "user.created", None, details).await?;
+    audit::record(&mut tx, &actor, "user.created", None, details).await?;
     let user = find(&mut tx, &body.name).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(user)))
@@ -272,7 +272,7 @@ pub async fn update_user(
         "password_set": password_hash.is_some(),
         "sso_subject": body.sso_subject,
     });
-    audit::record(&mut tx, &actor.user, "user.updated", None, details).await?;
+    audit::record(&mut tx, &actor, "user.updated", None, details).await?;
     let user = find(&mut tx, &name).await?;
     tx.commit().await?;
     Ok(Json(user))
@@ -297,7 +297,14 @@ pub async fn reset_password(pool: &PgPool, name: &str) -> Result<String, ApiErro
     }
     identity::revoke_all(&mut tx, name, None).await?;
     let details = json!({ "user": name });
-    audit::record(&mut tx, "operator", "user.password_reset", None, details).await?;
+    audit::record(
+        &mut tx,
+        audit::Author::only("operator"),
+        "user.password_reset",
+        None,
+        details,
+    )
+    .await?;
     tx.commit().await?;
     Ok(password)
 }
@@ -372,7 +379,7 @@ pub async fn create_group(
         .await
         .map_err(|error| taken(error, "there is already a group of this name"))?;
     let details = json!({ "group": name });
-    audit::record(&mut tx, &actor.user, "group.created", None, details).await?;
+    audit::record(&mut tx, &actor, "group.created", None, details).await?;
     tx.commit().await?;
     let members = Vec::new();
     Ok((StatusCode::CREATED, Json(Group { name, members })))
@@ -417,7 +424,7 @@ pub async fn delete_group(
         .execute(&mut *tx)
         .await?;
     let details = json!({ "group": name });
-    audit::record(&mut tx, &actor.user, "group.deleted", None, details).await?;
+    audit::record(&mut tx, &actor, "group.deleted", None, details).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -444,7 +451,7 @@ pub async fn add_member(
     .execute(&mut *tx)
     .await?;
     let details = json!({ "group": group, "user": user });
-    audit::record(&mut tx, &actor.user, "group.member_added", None, details).await?;
+    audit::record(&mut tx, &actor, "group.member_added", None, details).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -471,7 +478,7 @@ pub async fn remove_member(
         )));
     }
     let details = json!({ "group": group, "user": user });
-    audit::record(&mut tx, &actor.user, "group.member_removed", None, details).await?;
+    audit::record(&mut tx, &actor, "group.member_removed", None, details).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

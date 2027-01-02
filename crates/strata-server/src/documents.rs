@@ -21,8 +21,8 @@ use sqlx::types::Json as Jsonb;
 use sqlx::{PgConnection, Row};
 use strata_common::{
     AccessLevel, AccessList, Actor, BlobPlacement, ClassificationChange, Confidentiality,
-    DocumentAction, DocumentId, DocumentStatus, RetentionDeadline, RetentionPlan, RetentionSource,
-    StatusChange, Trustee,
+    DocumentAction, DocumentEventKind, DocumentId, DocumentStatus, RetentionDeadline,
+    RetentionPlan, RetentionSource, StatusChange, Trustee,
 };
 use strata_db::parse_enum;
 
@@ -288,7 +288,7 @@ pub async fn create(
     let mut record = DocumentRecord {
         id: DocumentId::new(),
         title: body.title,
-        owner: actor.user,
+        owner: actor.user.clone(),
         doc_type: body.doc_type.filter(|name| !name.is_empty()),
         team: body.team,
         keywords: body.keywords,
@@ -328,7 +328,11 @@ pub async fn create(
     .map_err(|error| gone(error, &record))?;
     let details = json!({ "title": record.title, "classification": record.classification });
     let subject = Some(record.id.0);
-    audit::record(&mut tx, &record.owner, "document.created", subject, details).await?;
+    audit::record(&mut tx, &actor, "document.created", subject, details).await?;
+    if record.folder.is_some() {
+        // Last, because it makes other filings wait until we commit.
+        events::append(&mut tx, &record, DocumentEventKind::Filed, &actor).await?;
+    }
     tx.commit().await?;
 
     Ok((StatusCode::CREATED, Json(record)))
@@ -341,7 +345,12 @@ pub struct UpdateDocument {
     pub doc_type: Option<String>,
     pub team: Option<String>,
     pub keywords: Option<Vec<String>>,
+    /// Replaces all metadata.
     pub metadata: Option<BTreeMap<String, String>>,
+    /// Sets single keys and leaves the others alone; `null` removes a key.
+    /// Unlike replacing everything, this cannot undo what somebody else
+    /// changed in the meantime.
+    pub set_metadata: Option<BTreeMap<String, Option<String>>>,
     /// New filing position; refiling never changes the document's ID or
     /// reference (SEARCH-04). Requires `move` on the document and `edit` in
     /// the new folder, whose access rules then apply. Clearing a folder is
@@ -381,6 +390,12 @@ pub async fn update(
     if let Some(metadata) = body.metadata {
         record.metadata = metadata;
     }
+    for (key, value) in body.set_metadata.unwrap_or_default() {
+        match value {
+            Some(value) => record.metadata.insert(key, value),
+            None => record.metadata.remove(&key),
+        };
+    }
     if let Some(folder) = folder
         && record.folder.as_ref() != Some(&folder)
     {
@@ -405,14 +420,10 @@ pub async fn update(
 
     save(&mut tx, &record).await?;
     let details = changed_fields(&before, &record);
-    audit::record(
-        &mut tx,
-        &actor.user,
-        "document.updated",
-        Some(id.0),
-        details,
-    )
-    .await?;
+    audit::record(&mut tx, &actor, "document.updated", Some(id.0), details).await?;
+    if record.folder != before.folder {
+        events::append(&mut tx, &record, DocumentEventKind::Filed, &actor).await?;
+    }
     tx.commit().await?;
 
     Ok(Json(record))
@@ -451,7 +462,7 @@ pub async fn set_access(
     Json(list): Json<Option<AccessList>>,
 ) -> Result<Json<Option<AccessList>>, ApiError> {
     let administrator = caller.identity.administrator;
-    let actor = caller.identity.into_actor();
+    let actor = caller.actor();
     let mut tx = state.pool.begin().await?;
     let mut record = load_locked(&mut tx, id).await?;
     if !administrator {
@@ -471,7 +482,7 @@ pub async fn set_access(
     save(&mut tx, &record).await?;
     let details = json!({ "from": previous, "to": record.access });
     let action = "document.access_set";
-    audit::record(&mut tx, &actor.user, action, Some(id.0), details).await?;
+    audit::record(&mut tx, &actor, action, Some(id.0), details).await?;
     tx.commit().await?;
     Ok(Json(record.access))
 }
@@ -500,7 +511,7 @@ pub async fn set_owner(
     save(&mut tx, &record).await?;
     let details = json!({ "from": previous, "to": record.owner });
     let action = "document.owner_set";
-    audit::record(&mut tx, &actor.user, action, Some(id.0), details).await?;
+    audit::record(&mut tx, &actor, action, Some(id.0), details).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -567,12 +578,12 @@ pub async fn show(
     Path(id): Path<DocumentId>,
 ) -> Result<Json<DocumentView>, ApiError> {
     let administrator = caller.identity.administrator;
-    let actor = caller.identity.into_actor();
+    let actor = caller.actor();
     let mut conn = state.pool.acquire().await?;
     let record = load(&mut conn, id).await?;
     let access = Access::at(&mut conn, &actor, record.folder.as_deref()).await?;
     access.authorize(&record, DocumentAction::View)?;
-    audit::record_read(&mut conn, &actor.user, "document.read", &record, json!({})).await?;
+    audit::record_read(&mut conn, &actor, "document.read", &record, json!({})).await?;
     let text = extraction::outcome(&mut conn, &record).await?;
     Ok(Json(DocumentView {
         text,
@@ -617,10 +628,10 @@ pub async fn set_text(
 
     let extracted = ExtractedText {
         text: body.text,
-        extracted_by: actor.user,
+        extracted_by: actor.user.clone(),
         extracted_at: strata_db::now(),
     };
-    store_text(&mut tx, id, &extracted).await?;
+    store_text(&mut tx, id, &extracted, (&actor).into()).await?;
     extraction::supplied(&mut tx, &record).await?;
     tx.commit().await?;
 
@@ -631,6 +642,7 @@ pub(crate) async fn store_text(
     conn: &mut PgConnection,
     id: DocumentId,
     extracted: &ExtractedText,
+    by: audit::Author<'_>,
 ) -> Result<(), ApiError> {
     sqlx::query(
         "INSERT INTO document_texts (document, text, extracted_by, extracted_at)
@@ -645,7 +657,6 @@ pub(crate) async fn store_text(
     .execute(&mut *conn)
     .await?;
     let details = json!({ "characters": extracted.text.chars().count() });
-    let by = &extracted.extracted_by;
     audit::record(conn, by, "text.stored", Some(id.0), details).await
 }
 
@@ -672,7 +683,7 @@ pub async fn get_text(
         .fetch_optional(&mut *conn)
         .await?
         .ok_or(ApiError::NoExtractedText(id))?;
-    audit::record_read(&mut conn, &actor.user, "text.read", &record, json!({})).await?;
+    audit::record_read(&mut conn, &actor, "text.read", &record, json!({})).await?;
     Ok(Json(extracted))
 }
 
@@ -741,9 +752,13 @@ pub async fn change_status(
 
     save(&mut tx, &record).await?;
     let details = json!(change);
-    audit::record(&mut tx, &actor.user, "status.changed", Some(id.0), details).await?;
+    audit::record(&mut tx, &actor, "status.changed", Some(id.0), details).await?;
     // Last, because it makes other status changes wait until we commit.
-    events::append(&mut tx, id, &change).await?;
+    let event = DocumentEventKind::StatusChanged {
+        from: change.from,
+        to: change.to,
+    };
+    events::append(&mut tx, &record, event, &actor).await?;
     tx.commit().await?;
 
     Ok(Json(record))
