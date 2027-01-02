@@ -21,8 +21,8 @@
 use bytes::Bytes;
 use chacha20poly1305::aead::rand_core::RngCore;
 use chacha20poly1305::aead::stream::{DecryptorBE32, EncryptorBE32};
-use chacha20poly1305::aead::{KeyInit, OsRng, Payload};
-use chacha20poly1305::{Key, XChaCha20Poly1305};
+use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng, Payload};
+use chacha20poly1305::{Key, XChaCha20Poly1305, XNonce};
 use futures_util::stream::{self, StreamExt, TryStreamExt};
 use sha2::{Digest, Sha256};
 use strata_common::BlobId;
@@ -82,6 +82,29 @@ impl OperatorKey {
         let mut bytes = [0u8; 32];
         OsRng.fill_bytes(&mut bytes);
         Self::from_bytes(&bytes)
+    }
+
+    /// Encrypt something small for the database. It can only be read again
+    /// with the same `context`, which says what it is for.
+    pub(crate) fn seal(&self, context: &str, plaintext: &[u8]) -> std::io::Result<Vec<u8>> {
+        let nonce = XChaCha20Poly1305::generate_nonce(&mut OsRng);
+        let payload = Payload {
+            msg: plaintext,
+            aad: context.as_bytes(),
+        };
+        let sealed = self
+            .cipher
+            .encrypt(&nonce, payload)
+            .map_err(|_| std::io::Error::other("encryption failed"))?;
+        Ok([nonce.as_slice(), &sealed].concat())
+    }
+
+    pub(crate) fn unseal(&self, context: &str, sealed: &[u8]) -> std::io::Result<Vec<u8>> {
+        let (nonce, msg) = sealed.split_at_checked(24).ok_or_else(unreadable)?;
+        let aad = context.as_bytes();
+        self.cipher
+            .decrypt(XNonce::from_slice(nonce), Payload { msg, aad })
+            .map_err(|_| unreadable())
     }
 
     /// Encrypt `plaintext` for storage as blob `id`.
@@ -240,6 +263,17 @@ mod tests {
         let first_chunk_only = &sealed[..1 + NONCE_LEN + CHUNK_LEN + TAG_LEN];
         assert!(open(&key, id, first_chunk_only).await.is_err());
         assert!(open(&key, id, b"too short").await.is_err());
+    }
+
+    #[test]
+    fn what_is_sealed_for_one_purpose_cannot_be_used_for_another() {
+        let key = OperatorKey::generate();
+        let sealed = key.seal("a", b"secret").unwrap();
+        assert!(!sealed.windows(6).any(|part| part == b"secret"));
+        assert_eq!(key.unseal("a", &sealed).unwrap(), b"secret");
+        assert!(key.unseal("b", &sealed).is_err());
+        assert!(OperatorKey::generate().unseal("a", &sealed).is_err());
+        assert!(key.unseal("a", b"short").is_err());
     }
 
     #[test]

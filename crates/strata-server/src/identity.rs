@@ -58,11 +58,13 @@ impl Caller {
 
 /// What a service may do for somebody else: what the steps of a workflow
 /// need, and nothing that concerns accounts or rights.
-const DELEGABLE: [(Method, &str); 4] = [
+const DELEGABLE: [(Method, &str); 6] = [
     (Method::GET, "/documents/{id}"),
     (Method::PATCH, "/documents/{id}"),
     (Method::POST, "/documents/{id}/status"),
     (Method::GET, "/search"),
+    (Method::POST, "/notifications"),
+    (Method::POST, "/calls"),
 ];
 
 /// The authenticated caller, as the permission rules see them.

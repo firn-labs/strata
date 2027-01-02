@@ -56,6 +56,7 @@
 mod access;
 mod accounts;
 mod audit;
+mod connections;
 mod content;
 mod crypto;
 mod doctypes;
@@ -67,9 +68,13 @@ mod extraction;
 mod folders;
 mod identity;
 mod login;
+mod mail;
+mod notifications;
+mod outbound;
 mod password;
 mod placement;
 mod policy;
+mod recognition;
 mod retention;
 mod search;
 mod sso;
@@ -79,10 +84,12 @@ pub use crypto::OperatorKey;
 pub use error::ApiError;
 pub use extraction::{extract_next, extract_texts};
 pub use identity::WORKFLOW_USER;
+pub use mail::{MailConfig, MailEncryption, MailLanguage, send_mails, send_next_mail};
 pub use placement::StorageBackend;
+pub use recognition::{Recognizer, Tesseract, recognize_next, recognize_texts};
 pub use sso::SsoConfig;
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use axum::{
     Json, Router,
@@ -129,6 +136,14 @@ pub struct AppState {
     setup_code: String,
     /// Wakes the text extraction.
     new_content: tokio::sync::Notify,
+    recognizer: Option<Arc<dyn Recognizer>>,
+    /// Wakes the text recognition.
+    new_scans: tokio::sync::Notify,
+    mailer: Option<mail::Mailer>,
+    /// Wakes the mailer.
+    new_notifications: tokio::sync::Notify,
+    /// Clients for the public internet, and for internal networks as well.
+    outbound: [OnceLock<reqwest::Client>; 2],
 }
 
 impl AppState {
@@ -152,6 +167,11 @@ impl AppState {
             sso: None,
             setup_code: identity::random_secret()[..32].to_owned(),
             new_content: tokio::sync::Notify::new(),
+            recognizer: None,
+            new_scans: tokio::sync::Notify::new(),
+            mailer: None,
+            new_notifications: tokio::sync::Notify::new(),
+            outbound: Default::default(),
         }
     }
 
@@ -170,6 +190,30 @@ impl AppState {
     pub fn sso(mut self, config: SsoConfig) -> Self {
         self.sso = Some(config);
         self
+    }
+
+    /// Recognize the text in scans and photos.
+    pub fn recognizer(mut self, recognizer: Arc<dyn Recognizer>) -> Self {
+        self.recognizer = Some(recognizer);
+        self
+    }
+
+    /// Send notifications by e-mail as well.
+    pub fn mail(mut self, config: MailConfig) -> Result<Self, String> {
+        self.mailer = Some(mail::Mailer::new(config)?);
+        Ok(self)
+    }
+
+    fn outbound(&self, private: bool) -> Result<&reqwest::Client, ApiError> {
+        let slot = &self.outbound[usize::from(private)];
+        if let Some(client) = slot.get() {
+            return Ok(client);
+        }
+        let client = outbound::client(private).map_err(|error| {
+            tracing::error!(%error, "cannot make requests");
+            ApiError::Internal
+        })?;
+        Ok(slot.get_or_init(|| client))
     }
 
     /// The code `POST /setup` asks for, while there is no administrator.
@@ -347,6 +391,17 @@ pub fn app(state: std::sync::Arc<AppState>) -> Router {
             "/retention/notifications",
             get(retention::notifications_list),
         )
+        .route(
+            "/notifications",
+            get(notifications::list).post(notifications::send),
+        )
+        .route("/notifications/read", post(notifications::mark_read))
+        .route("/connections", get(connections::list))
+        .route(
+            "/connections/{name}",
+            put(connections::set).delete(connections::delete),
+        )
+        .route("/calls", post(connections::call))
         .route("/events", get(events::list))
         .route("/events/status", get(events::list_status))
         .route("/search", get(search::search))
