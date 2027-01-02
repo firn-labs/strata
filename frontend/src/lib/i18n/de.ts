@@ -56,9 +56,11 @@ export const de: Messages = {
 
 	setup: {
 		title: 'Strata einrichten',
-		intro: 'Lege das erste Konto an. Es verwaltet Benutzer, Gruppen und Ordner.',
+		intro:
+			'Lege das erste Konto an. Es verwaltet Benutzer, Gruppen und Ordner. Die Sprache kannst du unten wechseln.',
 		code: 'Einrichtungscode',
-		codeHint: 'Steht im Protokoll des Servers, in der Zeile „Setup code“.',
+		codeHint:
+			'Steht im Protokoll des Servers, in der Zeile „Setup code“, falls nicht einer in der Konfiguration festgelegt wurde.',
 		name: 'Benutzername',
 		nameHint: 'Kleinbuchstaben, Ziffern und . _ - @. Lässt sich später nicht ändern.',
 		displayName: 'Dein Name',
@@ -66,8 +68,77 @@ export const de: Messages = {
 		passwordHint: 'Mindestens 12 Zeichen',
 		submit: 'Konto anlegen',
 		wrongCode:
-			'Dieser Einrichtungscode ist falsch. Der Server schreibt bei jedem Start einen neuen.',
-		alreadyDone: 'Strata ist schon eingerichtet. Melde dich stattdessen an.'
+			'Dieser Einrichtungscode ist falsch. Falls keiner festgelegt wurde, gibt es bei jedem Start des Servers einen neuen.',
+		alreadyDone: 'Strata ist schon eingerichtet. Melde dich stattdessen an.',
+		progress: (step, steps) => `Schritt ${step} von ${steps}`,
+		next: 'Speichern und weiter',
+		skip: 'Überspringen',
+		finish: 'Strata öffnen',
+		steps: {
+			people: {
+				title: 'Wer arbeitet mit?',
+				intro:
+					'Mit Gruppen musst du später nicht alle einzeln nennen. Das geht auch zu einem späteren Zeitpunkt.'
+			},
+			folder: {
+				title: 'Dein erster Ordner',
+				intro: 'Dokumente liegen in Ordnern, und Ordner bestimmen, wer sie sieht.'
+			},
+			types: {
+				title: 'Was legt ihr ab?',
+				intro:
+					'Ein Dokumenttyp bestimmt, welche Angaben zu einem Dokument gehören. Danach kannst du suchen. Alles lässt sich später ändern.'
+			},
+			done: { title: 'Strata ist bereit', intro: 'Drei Dinge für alle, die es betreiben:' }
+		},
+		afterwards: [
+			'Bewahre eine Kopie des Betreiberschlüssels außerhalb dieses Rechners auf. Ohne ihn sind verschlüsselte Dokumente verloren, auch mit einer Sicherung.',
+			'Richte regelmäßige Sicherungen ein. Vorher wird nichts gesichert.',
+			'Bevor andere Strata über das Netz nutzen, muss HTTPS davor.'
+		],
+		group: 'Name einer Gruppe',
+		groupHint: 'Zum Beispiel ein Team oder eine Abteilung',
+		withMe: 'Ich gehöre auch dazu',
+		person: (n) => `Person ${n}`,
+		theirName: 'Name',
+		theirPassword: 'Erstes Passwort',
+		theirPasswordHint:
+			'Mindestens 12 Zeichen. Gib es persönlich weiter; nach dem Anmelden lässt es sich ändern.',
+		addPerson: 'Person hinzufügen',
+		removePerson: (n) => `Person ${n} entfernen`,
+		nameTaken: 'Diesen Namen gibt es schon. Wähle einen anderen.',
+		folderExample: 'Rechnungen',
+		foldersExist: (names) => `Es gibt schon: ${names}`,
+		whoWorks: 'Wer legt dort Dokumente ab?',
+		onlyMe: 'Nur ich',
+		whoHint: 'Du verwaltest den Ordner in jedem Fall.',
+		whichTypes: 'Mit diesen Typen anfangen',
+		typesExist: (names) => `Es gibt schon: ${names}`,
+		templates: {
+			invoice: {
+				name: 'Rechnung',
+				fields: {
+					supplier: 'Lieferant',
+					number: 'Rechnungsnummer',
+					date: 'Rechnungsdatum',
+					amount: 'Betrag',
+					due: 'Fällig am'
+				}
+			},
+			contract: {
+				name: 'Vertrag',
+				fields: {
+					partner: 'Vertragspartner',
+					start: 'Beginn',
+					end: 'Ende',
+					notice: 'Kündigungsfrist'
+				}
+			},
+			letter: {
+				name: 'Brief',
+				fields: { sender: 'Absender', date: 'Datum', reference: 'Zeichen' }
+			}
+		}
 	},
 
 	nav: {
@@ -91,6 +162,7 @@ export const de: Messages = {
 	start: {
 		title: 'Noch keine Ordner',
 		admin: 'Dokumente liegen in Ordnern, und Ordner bestimmen, wer sie sieht. Lege den ersten an.',
+		guide: 'Geführte Einrichtung fortsetzen',
 		member:
 			'Dir hat noch niemand Zugriff auf einen Ordner gegeben. Du kannst Dokumente ohne Ordner ablegen.'
 	},

@@ -51,7 +51,7 @@ pub async fn options(State(state): State<Arc<AppState>>) -> Result<Json<SignInOp
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Setup {
-    /// From the server's log: proves access to the machine.
+    /// From the server's log or configuration: proves access to the machine.
     pub code: String,
     pub name: String,
     pub display_name: Option<String>,
@@ -66,7 +66,7 @@ pub async fn setup(
     // Compared as hashes, so timing tells nothing about the code.
     if identity::hash_token(&body.code) != identity::hash_token(&state.setup_code) {
         return Err(ApiError::NotAllowed(
-            "wrong setup code; the server writes it to its log at startup",
+            "wrong setup code; it is in the server's log, or in STRATA_SETUP_CODE",
         ));
     }
     let password_hash = password::hash(body.password).await?;

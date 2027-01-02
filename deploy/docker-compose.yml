@@ -32,6 +32,7 @@ services:
       DATABASE_URL: postgres://strata:${POSTGRES_PASSWORD}@database/strata
       STRATA_OPERATOR_KEY: ${STRATA_OPERATOR_KEY:?see deploy/.env.example}
       STRATA_WORKFLOW_TOKEN: ${STRATA_WORKFLOW_TOKEN:?see deploy/.env.example}
+      STRATA_SETUP_CODE: ${STRATA_SETUP_CODE:-}
       STRATA_MAX_UPLOAD_MB: ${STRATA_MAX_UPLOAD_MB:-1024}
       STRATA_PUBLIC_URL: ${STRATA_PUBLIC_URL:-http://localhost:${STRATA_PORT:-8000}}
       STRATA_OCR_LANGUAGES: ${STRATA_OCR_LANGUAGES:-}

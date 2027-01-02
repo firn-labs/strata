@@ -5,8 +5,14 @@ Routes are given as the server sees them. In the compose stack they are below
 
 ## First setup
 
-While there is no administrator, the server writes a setup code to its log at
-every start. The interface asks for it; without a browser:
+Open Strata in a browser. It asks for a setup code and the first account, and
+then leads through the first group and its people, a folder, and document types.
+All but the account can be skipped and done later.
+
+The code makes sure that whoever finds a new installation first cannot take it
+over. While there is no administrator, the server writes one to its log at every
+start, unless the operator chose one with `STRATA_SETUP_CODE`. Once there is an
+administrator, no code is accepted any more. Without a browser:
 
 ```bash
 docker compose -f deploy/docker-compose.yml logs server | grep "Setup code"

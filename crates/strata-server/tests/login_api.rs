@@ -107,6 +107,26 @@ async fn setup_needs_the_code_and_works_once(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn the_operator_can_choose_the_setup_code(pool: PgPool) {
+    let setup = async |chosen: &str, name: &str| {
+        let state = AppState::new(pool.clone()).setup_code(chosen);
+        let server = common::serve_fresh(&pool, state);
+        let body = json!({ "code": "chosen by operator", "name": name, "password": PASSWORD });
+        status(&server, Request::post("/setup"), body).await
+    };
+    assert_eq!(setup("another one", "root").await, StatusCode::FORBIDDEN);
+    assert_eq!(
+        setup("chosen by operator", "root").await,
+        StatusCode::CREATED
+    );
+    // It is worth nothing afterwards, also after a restart.
+    assert_eq!(
+        setup("chosen by operator", "eve").await,
+        StatusCode::CONFLICT
+    );
+}
+
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
 async fn sessions_start_with_the_password_and_end_with_logout(pool: PgPool) {
     let (server, _) = installed(&pool).await;
     assert_eq!(

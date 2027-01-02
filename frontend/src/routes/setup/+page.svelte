@@ -4,6 +4,7 @@
 	import { api } from '#lib/api.ts';
 	import Gate from '#lib/components/Gate.svelte';
 	import { i18n } from '#lib/i18n/index.svelte.ts';
+	import { GUIDE_STEPS } from '#lib/setup.ts';
 
 	const t = $derived(i18n.t.setup);
 
@@ -25,7 +26,7 @@
 				display_name: displayName.trim() || undefined,
 				password
 			});
-			await goto(resolve('/(app)'), { refreshAll: true });
+			await goto(resolve('/setup/[step]', { step: GUIDE_STEPS[0] }), { refreshAll: true });
 		} catch (error) {
 			failure = error;
 		} finally {
@@ -34,7 +35,7 @@
 	}
 </script>
 
-<Gate title={t.title} intro={t.intro}>
+<Gate title={t.title} intro={t.intro} progress={t.progress(1, GUIDE_STEPS.length + 1)}>
 	{#if failure}
 		<p role="alert" class="rounded-md bg-alarm-pale px-3 py-2 text-alarm">
 			{i18n.error(failure, { 403: t.wrongCode, 409: t.alreadyDone })}

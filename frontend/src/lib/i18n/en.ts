@@ -59,17 +59,83 @@ export const en = {
 
 	setup: {
 		title: 'Set up Strata',
-		intro: 'Create the first account. It administers users, groups, and folders.',
+		intro:
+			'Create the first account. It administers users, groups, and folders. You can change the language below.',
 		code: 'Setup code',
-		codeHint: 'The server writes it to its log, in the line “Setup code”.',
+		codeHint:
+			'It is in the server’s log, in the line “Setup code”, unless the operator chose one in the configuration.',
 		name: 'User name',
 		nameHint: 'Lower-case letters, digits, and . _ - @. It cannot be changed later.',
 		displayName: 'Your name',
 		password: 'Password',
 		passwordHint: 'At least 12 characters',
 		submit: 'Create account',
-		wrongCode: 'This setup code is wrong. The server writes a new one at every start.',
-		alreadyDone: 'Strata is already set up. Sign in instead.'
+		wrongCode:
+			'This setup code is wrong. Unless the operator chose one, there is a new one at every start of the server.',
+		alreadyDone: 'Strata is already set up. Sign in instead.',
+		progress: (step: number, steps: number) => `Step ${step} of ${steps}`,
+		next: 'Save and continue',
+		skip: 'Skip',
+		finish: 'Open Strata',
+		steps: {
+			people: {
+				title: 'Who works with you?',
+				intro: 'Groups save you from naming everybody one by one later. You can also do this later.'
+			},
+			folder: {
+				title: 'Your first folder',
+				intro: 'Documents are filed in folders, and folders decide who sees them.'
+			},
+			types: {
+				title: 'What do you file?',
+				intro:
+					'A document type says which details belong to a document, so that you can search for them. Everything can be changed later.'
+			},
+			done: { title: 'Strata is ready', intro: 'Three things for whoever runs it:' }
+		},
+		afterwards: [
+			'Keep a copy of the operator key outside this machine. Without it, encrypted documents are lost, even with a backup.',
+			'Set up regular backups. Nothing is backed up until you do.',
+			'Before others use Strata over the network, put HTTPS in front of it.'
+		],
+		group: 'Name of a group',
+		groupHint: 'For example a team or department',
+		withMe: 'I belong to it as well',
+		person: (n: number) => `Person ${n}`,
+		theirName: 'Name',
+		theirPassword: 'First password',
+		theirPasswordHint:
+			'At least 12 characters. Hand it over in person; it can be changed after signing in.',
+		addPerson: 'Add a person',
+		removePerson: (n: number) => `Remove person ${n}`,
+		nameTaken: 'This name is taken already. Choose another one.',
+		folderExample: 'Invoices',
+		foldersExist: (names: string) => `There are already: ${names}`,
+		whoWorks: 'Who files documents there?',
+		onlyMe: 'Only me',
+		whoHint: 'You manage the folder in any case.',
+		whichTypes: 'Start with these types',
+		typesExist: (names: string) => `There are already: ${names}`,
+		templates: {
+			invoice: {
+				name: 'Invoice',
+				fields: {
+					supplier: 'Supplier',
+					number: 'Invoice number',
+					date: 'Invoice date',
+					amount: 'Amount',
+					due: 'Due'
+				}
+			},
+			contract: {
+				name: 'Contract',
+				fields: { partner: 'Partner', start: 'Start', end: 'End', notice: 'Notice period' }
+			},
+			letter: {
+				name: 'Letter',
+				fields: { sender: 'Sender', date: 'Date', reference: 'Reference' }
+			}
+		}
 	},
 
 	nav: {
@@ -94,6 +160,7 @@ export const en = {
 		title: 'No folders yet',
 		admin:
 			'Documents are filed in folders, and folders decide who sees them. Create the first one.',
+		guide: 'Continue the guided setup',
 		member: 'Nobody has given you access to a folder yet. You can keep documents without a folder.'
 	},
 

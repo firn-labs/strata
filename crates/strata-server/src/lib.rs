@@ -132,7 +132,8 @@ pub struct AppState {
     /// Where users reach Strata, without a trailing slash.
     public_url: String,
     sso: Option<SsoConfig>,
-    /// Allows creating the first administrator; new at every start.
+    /// Allows creating the first administrator; new at every start unless
+    /// the operator chose one.
     setup_code: String,
     /// Wakes the text extraction.
     new_content: tokio::sync::Notify,
@@ -173,6 +174,12 @@ impl AppState {
             new_notifications: tokio::sync::Notify::new(),
             outbound: Default::default(),
         }
+    }
+
+    /// Ask for this code at the first setup instead of a random one.
+    pub fn setup_code(mut self, code: &str) -> Self {
+        self.setup_code = code.to_owned();
+        self
     }
 
     pub fn max_upload_bytes(mut self, limit: u64) -> Self {
