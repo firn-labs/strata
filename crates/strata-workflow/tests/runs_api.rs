@@ -67,6 +67,7 @@ async fn a_run_changes_the_document_and_says_how(pool: PgPool) {
     assert_eq!(trace[1]["outcome"]["branch"], "false");
     let reason = trace[1]["outcome"]["reason"].as_str().unwrap();
     assert!(reason.contains("999.99"), "{reason}");
+    assert_eq!(trace[1]["outcome"]["actual"], "999.99");
     assert_eq!(trace[2]["outcome"]["detail"], "moved to /done");
     let document = stack.see("alice", &small).await;
     assert_eq!(document["folder"], "/done");
