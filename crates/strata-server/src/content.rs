@@ -298,7 +298,7 @@ async fn add_version(
         "size": blob.size,
         "sha256": blob.sha256,
     });
-    audit::record(conn, &actor.user, action, Some(record.id.0), details).await
+    audit::record(conn, actor, action, Some(record.id.0), details).await
 }
 
 /// Open a blob's plaintext, checked against its recorded hash while reading.
@@ -387,7 +387,7 @@ async fn serve(
         opened => (blob, opened?),
     };
     let details = json!({ "version": version });
-    audit::record_read(&mut conn, &actor.user, "content.read", &record, details).await?;
+    audit::record_read(&mut conn, actor, "content.read", &record, details).await?;
 
     // Uploaded content is untrusted: browsers must save it, not run it.
     let headers = [

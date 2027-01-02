@@ -828,7 +828,7 @@ pub async fn resolve(
 
     let mut conn = state.pool.acquire().await?;
     let record = documents::load_authorized(&mut conn, id, DocumentAction::View, &actor).await?;
-    audit::record_read(&mut conn, &actor.user, "document.read", &record, json!({})).await?;
+    audit::record_read(&mut conn, &actor, "document.read", &record, json!({})).await?;
     Ok(Json(record))
 }
 

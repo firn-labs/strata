@@ -86,7 +86,7 @@ async fn put<T: Setting + Sync>(
     let previous: T = current(&mut tx).await?;
     store(&mut tx, &value).await?;
     let details = serde_json::json!({ "setting": T::KEY, "from": previous, "to": value });
-    audit::record(&mut tx, &actor.user, "setting.replaced", None, details).await?;
+    audit::record(&mut tx, actor, "setting.replaced", None, details).await?;
     tx.commit().await?;
     tracing::info!(by = %actor.user, setting = T::KEY, "setting replaced");
     Ok(Json(value))

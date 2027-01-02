@@ -265,22 +265,22 @@ async fn status_changes_land_on_the_event_feed_in_order(pool: PgPool) {
     let (_, events) = send(&server, "GET", "/events/status", Some(("admin", "")), None).await;
     let events = events.as_array().unwrap();
     assert_eq!(events.len(), 2);
-    assert_eq!(events[0]["seq"], 1);
+    let first = events[0]["seq"].as_u64().unwrap();
     assert_eq!(events[0]["from"], "draft");
-    assert_eq!(events[1]["seq"], 2);
+    assert!(events[1]["seq"].as_u64().unwrap() > first);
     assert_eq!(events[1]["to"], "archived");
     assert!(events.iter().all(|e| e["document"] == doc["id"]));
 
-    // A consumer that has seen seq 1 only receives what came after.
+    // A consumer that has seen the first one only receives what came after.
     let (_, tail) = send(
         &server,
         "GET",
-        "/events/status?after=1",
+        &format!("/events/status?after={first}"),
         Some(("admin", "")),
         None,
     )
     .await;
     let tail = tail.as_array().unwrap();
     assert_eq!(tail.len(), 1);
-    assert_eq!(tail[0]["seq"], 2);
+    assert_eq!(tail[0]["seq"], events[1]["seq"]);
 }

@@ -175,6 +175,7 @@ mod tests {
         Actor {
             user: "alice".into(),
             groups: vec!["accounting".into()],
+            ..Actor::default()
         }
     }
 

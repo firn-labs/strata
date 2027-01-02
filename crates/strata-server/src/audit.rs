@@ -17,7 +17,7 @@ use jiff_sqlx::ToSqlx;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::PgConnection;
-use strata_common::{Confidentiality, DocumentAction, DocumentId};
+use strata_common::{Actor, Confidentiality, DocumentAction, DocumentId, Via};
 use uuid::Uuid;
 
 use crate::AppState;
@@ -25,23 +25,50 @@ use crate::documents::{self, DocumentRecord};
 use crate::error::ApiError;
 use crate::identity::{Administrator, Principal};
 
+/// Who an entry names. Made from an [`Actor`], so that nobody forgets the
+/// service that acted for a person.
+pub(crate) struct Author<'a> {
+    user: &'a str,
+    via: Option<&'a Via>,
+}
+
+impl<'a> From<&'a Actor> for Author<'a> {
+    fn from(actor: &'a Actor) -> Self {
+        Self {
+            user: &actor.user,
+            via: actor.via.as_ref(),
+        }
+    }
+}
+
+impl<'a> Author<'a> {
+    /// Where no [`Actor`] is at hand because nobody can be acting for `user`.
+    pub fn only(user: &'a str) -> Self {
+        Self { user, via: None }
+    }
+}
+
 /// Append one entry. `subject` is the document or dossier concerned; `None`
 /// for installation-wide changes such as policies.
 pub(crate) async fn record(
     conn: &mut PgConnection,
-    actor: &str,
+    by: impl Into<Author<'_>>,
     action: &'static str,
     subject: Option<Uuid>,
     details: Value,
 ) -> Result<(), ApiError> {
+    let Author { user, via } = by.into();
     sqlx::query(
-        "INSERT INTO audit_log (at, actor, action, subject, details) VALUES ($1, $2, $3, $4, $5)",
+        "INSERT INTO audit_log (at, actor, action, subject, details, via, run)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
     )
     .bind(strata_db::now().to_sqlx())
-    .bind(actor)
+    .bind(user)
     .bind(action)
     .bind(subject)
     .bind(details)
+    .bind(via.map(|via| &via.service))
+    .bind(via.and_then(|via| via.run))
     .execute(conn)
     .await?;
     Ok(())
@@ -50,7 +77,7 @@ pub(crate) async fn record(
 /// Record a read, if the document's classification calls for it.
 pub(crate) async fn record_read(
     conn: &mut PgConnection,
-    actor: &str,
+    actor: &Actor,
     action: &'static str,
     document: &DocumentRecord,
     details: Value,
@@ -71,6 +98,11 @@ pub struct AuditEntry {
     #[sqlx(try_from = "jiff_sqlx::Timestamp")]
     pub at: Timestamp,
     pub actor: String,
+    /// The service that acted for them, and as part of which workflow run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run: Option<Uuid>,
     pub action: String,
     pub details: Value,
 }
@@ -95,7 +127,7 @@ pub async fn list(
     let mut conn = state.pool.acquire().await?;
     documents::load_authorized(&mut conn, id, DocumentAction::ViewAudit, &actor).await?;
     let entries = sqlx::query_as(
-        "SELECT seq, at, actor, action, details FROM audit_log
+        "SELECT seq, at, actor, via, run, action, details FROM audit_log
          WHERE subject = $1 AND seq > $2 ORDER BY seq LIMIT $3",
     )
     .bind(id.0)
@@ -135,7 +167,7 @@ pub async fn list_all(
     Query(query): Query<GlobalQuery>,
 ) -> Result<Json<Vec<GlobalEntry>>, ApiError> {
     let entries = sqlx::query_as(
-        "SELECT seq, at, actor, action, details, subject FROM audit_log
+        "SELECT seq, at, actor, via, run, action, details, subject FROM audit_log
          WHERE seq > $1 AND ($2::text IS NULL OR actor = $2)
            AND ($3::text IS NULL OR action = $3)
          ORDER BY seq LIMIT $4",

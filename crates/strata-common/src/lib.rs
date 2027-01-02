@@ -8,6 +8,7 @@ mod access;
 mod classification;
 mod doctype;
 mod dossier;
+mod event;
 mod identity;
 mod policy;
 mod retention;
@@ -23,8 +24,11 @@ pub use doctype::{DocumentType, Field, FieldKind, FieldProblem, is_decimal, pars
 pub use dossier::{
     DossierAcl, DossierAction, DossierEntry, DossierEntryId, DossierId, EntryReference,
 };
+pub use event::{
+    DocumentEvent, DocumentEventKind, DocumentEvents, ON_BEHALF_OF, PERSON_UNAVAILABLE, RUN,
+};
 pub use identity::{Identity, SESSION_COOKIE, bearer_token, cookie, is_cross_origin};
-pub use policy::{Actor, DocumentAction, Standing, StatusPolicy, Trustee};
+pub use policy::{Actor, DocumentAction, Standing, StatusPolicy, Trustee, Via};
 pub use retention::{
     CertificateId, DeletionCertificate, DeletionTrigger, ExpiryAction, RetentionDeadline,
     RetentionNotification, RetentionPlan, RetentionRule, RetentionSource,

@@ -232,7 +232,7 @@ async fn apply(
     record.updated_at = now;
     documents::save(&mut *conn, &record).await?;
     let action = "classification.changed";
-    audit::record(&mut *conn, &actor.user, action, Some(id.0), details).await?;
+    audit::record(&mut *conn, actor, action, Some(id.0), details).await?;
 
     let record = documents::load_locked(conn, id).await?;
     Ok((record, superseded))

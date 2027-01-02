@@ -115,7 +115,7 @@ pub async fn create(
         .await
         .map_err(taken)?;
     let details = json!(defined);
-    audit::record(&mut tx, &actor.user, "doc_type.created", None, details).await?;
+    audit::record(&mut tx, &actor, "doc_type.created", None, details).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(defined)))
 }
@@ -162,7 +162,7 @@ pub async fn replace(
         }
     }
     let details = json!({ "from": previous, "to": defined });
-    audit::record(&mut tx, &actor.user, "doc_type.replaced", None, details).await?;
+    audit::record(&mut tx, &actor, "doc_type.replaced", None, details).await?;
     tx.commit().await?;
     Ok(Json(defined))
 }
@@ -201,7 +201,7 @@ pub async fn delete(
             _ => error.into(),
         })?;
     let details = json!({ "name": name });
-    audit::record(&mut tx, &actor.user, "doc_type.deleted", None, details).await?;
+    audit::record(&mut tx, &actor, "doc_type.deleted", None, details).await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

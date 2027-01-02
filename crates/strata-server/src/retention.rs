@@ -26,7 +26,7 @@ use serde_json::json;
 use sqlx::PgConnection;
 use sqlx::types::Json as Jsonb;
 use strata_common::{
-    CertificateId, DeletionCertificate, DeletionTrigger, DocumentAction, DocumentId,
+    Actor, CertificateId, DeletionCertificate, DeletionTrigger, DocumentAction, DocumentId,
     DocumentStatus, ExpiryAction, RetentionDeadline, RetentionNotification, RetentionPlan,
     RetentionSource,
 };
@@ -90,7 +90,7 @@ pub async fn set_deadline(
     record.updated_at = now;
     documents::save(&mut tx, &record).await?;
     let details = json!({ "from": previous, "to": record.retention });
-    audit::record(&mut tx, &actor.user, "retention.set", Some(id.0), details).await?;
+    audit::record(&mut tx, &actor, "retention.set", Some(id.0), details).await?;
     tx.commit().await?;
 
     Ok(Json(record))
@@ -107,7 +107,7 @@ async fn destroy(
     state: &AppState,
     conn: &mut PgConnection,
     record: DocumentRecord,
-    deleted_by: String,
+    deleted_by: &Actor,
     trigger: DeletionTrigger,
     now: Timestamp,
 ) -> Result<DeletionCertificate, ApiError> {
@@ -141,7 +141,7 @@ async fn destroy(
         owner: record.owner,
         delete_after: record.retention.map(|deadline| deadline.delete_after),
         deleted_at: now,
-        deleted_by,
+        deleted_by: deleted_by.user.clone(),
         trigger,
         versions,
     };
@@ -152,8 +152,7 @@ async fn destroy(
         .await?;
     let details = json!({ "certificate": certificate.id, "trigger": trigger });
     let subject = Some(certificate.document.0);
-    let by = &certificate.deleted_by;
-    audit::record(conn, by, "document.deleted", subject, details).await?;
+    audit::record(conn, deleted_by, "document.deleted", subject, details).await?;
     Ok(certificate)
 }
 
@@ -182,7 +181,7 @@ pub async fn delete_document(
             });
         }
         let trigger = DeletionTrigger::Manual;
-        let certificate = destroy(&state, &mut tx, record, actor.user, trigger, now).await?;
+        let certificate = destroy(&state, &mut tx, record, &actor, trigger, now).await?;
         tx.commit().await?;
         Ok(Json(certificate))
     })
@@ -230,7 +229,7 @@ pub async fn sweep(
         for id in candidates {
             // One transaction each: a document that cannot be destroyed now
             // must not undo the others. It stays, and the next sweep retries.
-            if let Err(error) = expire(&state, &actor.user, DocumentId(id), &mut outcome).await {
+            if let Err(error) = expire(&state, &actor, DocumentId(id), &mut outcome).await {
                 tracing::error!(%id, %error, "sweep could not act on an expired document");
             }
         }
@@ -251,7 +250,7 @@ pub async fn sweep(
 /// Do what the plan says about one document, if its deadline has passed.
 async fn expire(
     state: &AppState,
-    actor: &str,
+    actor: &Actor,
     id: DocumentId,
     outcome: &mut SweepOutcome,
 ) -> Result<(), ApiError> {
@@ -281,8 +280,7 @@ async fn expire(
     match action {
         ExpiryAction::AutoDelete => {
             let trigger = DeletionTrigger::RetentionExpiry;
-            let by = actor.to_owned();
-            let certificate = destroy(state, &mut tx, record, by, trigger, now).await?;
+            let certificate = destroy(state, &mut tx, record, actor, trigger, now).await?;
             tx.commit().await?;
             outcome.deleted.push(certificate);
         }

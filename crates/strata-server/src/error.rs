@@ -9,7 +9,7 @@ use jiff::Timestamp;
 use serde_json::json;
 use strata_common::{
     Confidentiality, DocumentAction, DocumentId, DocumentStatus, DossierAction, DossierEntryId,
-    DossierId, FieldProblem,
+    DossierId, FieldProblem, PERSON_UNAVAILABLE,
 };
 use strata_storage::StorageError;
 
@@ -130,6 +130,10 @@ pub enum ApiError {
     #[error("{0}")]
     Unauthenticated(&'static str),
 
+    /// A service asked to act for somebody who no longer can.
+    #[error("{0} has no active account")]
+    PersonUnavailable(String),
+
     #[error("wrong user name or password")]
     WrongCredentials,
 
@@ -195,6 +199,7 @@ impl ApiError {
             ApiError::TypeNotAccepted { .. } => StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::TypeNotFound(_) => StatusCode::UNPROCESSABLE_ENTITY,
             ApiError::Unauthenticated(_) => StatusCode::UNAUTHORIZED,
+            ApiError::PersonUnavailable(_) => StatusCode::FORBIDDEN,
             ApiError::WrongCredentials => StatusCode::UNAUTHORIZED,
             ApiError::TooManyAttempts => StatusCode::TOO_MANY_REQUESTS,
             ApiError::Sso(_) => StatusCode::FORBIDDEN,
@@ -212,6 +217,7 @@ impl IntoResponse for ApiError {
         match &self {
             ApiError::FieldProblems(problems) => body["fields"] = json!(problems),
             ApiError::TypeNotAccepted { accepted } => body["doc_types"] = json!(accepted),
+            ApiError::PersonUnavailable(_) => body["reason"] = json!(PERSON_UNAVAILABLE),
             _ => {}
         }
         (self.status_code(), Json(body)).into_response()

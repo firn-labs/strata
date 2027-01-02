@@ -85,7 +85,14 @@ pub async fn setup(
     };
     accounts::insert(&mut tx, new).await?;
     let details = json!({ "user": body.name });
-    audit::record(&mut tx, &body.name, "setup.completed", None, details).await?;
+    audit::record(
+        &mut tx,
+        audit::Author::only(&body.name),
+        "setup.completed",
+        None,
+        details,
+    )
+    .await?;
     let (headers, identity) = start_session(&state, &mut tx, &body.name, false).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, headers, Json(identity)))
@@ -113,7 +120,14 @@ pub(crate) async fn start_session(
     };
     let (_, token) = identity::issue(&mut *conn, new).await?;
     let details = json!({ "sso": via_sso });
-    audit::record(&mut *conn, user, "session.started", None, details).await?;
+    audit::record(
+        &mut *conn,
+        audit::Author::only(user),
+        "session.started",
+        None,
+        details,
+    )
+    .await?;
     let identity = identity::of_user(conn, user).await?;
     let cookie = state.cookie(SESSION_COOKIE, &token, lifetime);
     Ok((set_cookie(&cookie), identity))
@@ -181,7 +195,14 @@ async fn check_password(state: &AppState, name: &str, password: String) -> Resul
     if !password::verify(password, account.flatten()).await? {
         if exists {
             let mut conn = state.pool.acquire().await?;
-            audit::record(&mut conn, name, "login.failed", None, json!({})).await?;
+            audit::record(
+                &mut conn,
+                audit::Author::only(name),
+                "login.failed",
+                None,
+                json!({}),
+            )
+            .await?;
         }
         return Err(ApiError::WrongCredentials);
     }
@@ -250,7 +271,14 @@ pub async fn change_password(
         .execute(&mut *tx)
         .await?;
     identity::revoke_all(&mut tx, user, Some(caller.token)).await?;
-    audit::record(&mut tx, user, "user.password_changed", None, json!({})).await?;
+    audit::record(
+        &mut tx,
+        audit::Author::only(user),
+        "user.password_changed",
+        None,
+        json!({}),
+    )
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -329,7 +357,14 @@ pub async fn create_token(
     };
     let (id, token) = identity::issue(&mut tx, new).await?;
     let details = json!({ "id": id, "label": body.label, "expires_at": expires_at });
-    audit::record(&mut tx, user, "token.created", None, details).await?;
+    audit::record(
+        &mut tx,
+        audit::Author::only(user),
+        "token.created",
+        None,
+        details,
+    )
+    .await?;
     tx.commit().await?;
     Ok((
         StatusCode::CREATED,
@@ -359,7 +394,14 @@ pub async fn revoke_token(
     if removed == 0 {
         return Err(ApiError::NotFound(format!("you have no API token {id}")));
     }
-    audit::record(&mut tx, user, "token.revoked", None, json!({ "id": id })).await?;
+    audit::record(
+        &mut tx,
+        audit::Author::only(user),
+        "token.revoked",
+        None,
+        json!({ "id": id }),
+    )
+    .await?;
     tx.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
