@@ -18,6 +18,7 @@ authors = ["Firn Labs"]
 [workspace.dependencies]
 strata-common = { path = "crates/strata-common" }
 strata-db = { path = "crates/strata-db" }
+strata-server = { path = "crates/strata-server" }
 strata-storage = { path = "crates/strata-storage" }
 
 anyhow = "1"

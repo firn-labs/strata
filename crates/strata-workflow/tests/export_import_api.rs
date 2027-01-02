@@ -2,308 +2,237 @@
 //!
 //! The round-trip guarantee is contractual: a flow exported from one engine
 //! and imported into a second must export identically there and execute
-//! with the same step trace. These tests drive two real routers in-process
-//! to prove exactly that.
+//! with the same step trace. These tests drive two real engines to prove
+//! exactly that.
 
 mod common;
 
 use axum::Router;
-use axum::body::Body;
-use axum::http::{Request, StatusCode};
-use http_body_util::BodyExt;
+use axum::http::StatusCode;
+use common::{Stack, move_to, schema, send, sequence, set, stack};
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use tower::ServiceExt;
+use strata_workflow::{app, run_until_idle};
 
-/// Another engine with a database of its own (a separate schema).
-async fn second_server(pool: &PgPool) -> Router {
-    sqlx::query("CREATE SCHEMA second")
-        .execute(pool)
-        .await
-        .unwrap();
-    let options = pool.connect_options().as_ref().clone();
-    let second = PgPool::connect_with(options.options([("search_path", "second")]))
-        .await
-        .unwrap();
-    strata_workflow::MIGRATOR.run(&second).await.unwrap();
-    common::engine(second).await
+/// Another engine with a database of its own.
+async fn second(stack: &Stack) -> Router {
+    let pool = schema(&stack.pool, "second").await;
+    strata_workflow::MIGRATOR.run(&pool).await.unwrap();
+    app(stack.engine_on(pool))
 }
 
-/// Send one request as `user` and return status code plus parsed JSON body.
-async fn send(
-    server: &Router,
-    method: &str,
-    uri: &str,
-    user: Option<&str>,
-    body: Option<Value>,
-) -> (StatusCode, Value) {
-    let mut request = Request::builder().method(method).uri(uri);
-    if let Some(user) = user {
-        request = request.header("authorization", format!("Bearer {user}"));
-    }
-    let request = match body {
-        Some(json) => request
-            .header("content-type", "application/json")
-            .body(Body::from(json.to_string())),
-        None => request.body(Body::empty()),
-    }
-    .unwrap();
-
-    let response = server.clone().oneshot(request).await.unwrap();
-    let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    let value = if bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&bytes).unwrap()
-    };
-    (status, value)
-}
-
-/// An invoice-routing flow: trigger → amount check → approval or filing.
 fn invoice_flow() -> Value {
     json!({
         "name": "Incoming invoices",
         "owner": "accounting",
         "nodes": [
-            { "id": "upload", "kind": "trigger", "config": { "source": "capture" } },
+            { "id": "start", "kind": "trigger", "config": { "source": "manual" } },
             { "id": "big?", "kind": "condition",
               "config": { "input": "amount", "operator": "greater_than", "value": 1000 } },
-            { "id": "approve", "kind": "step", "config": { "action": "request_approval" } },
-            { "id": "file", "kind": "step", "config": { "action": "move", "target": "invoices/" } }
+            { "id": "mark", "kind": "step", "config": set("check", "yes") },
+            { "id": "file", "kind": "step", "config": move_to("/done") }
         ],
         "edges": [
-            { "from": "upload", "to": "big?" },
-            { "from": "big?", "to": "approve", "branch": "true" },
+            { "from": "start", "to": "big?" },
+            { "from": "big?", "to": "mark", "branch": "true" },
             { "from": "big?", "to": "file", "branch": "false" }
         ]
     })
 }
 
-/// A second flow so multi-flow exports have something to order.
-fn archive_flow() -> Value {
-    json!({
-        "name": "Archive sweep",
-        "owner": "records",
-        "nodes": [
-            { "id": "due", "kind": "trigger", "config": { "source": "schedule" } },
-            { "id": "archive", "kind": "step", "config": { "action": "archive" } }
-        ],
-        "edges": [ { "from": "due", "to": "archive" } ]
-    })
+async fn import(router: &Router, query: &str, envelope: &Value) -> (StatusCode, Value) {
+    let uri = format!("/flows/import{query}");
+    send(router, "admin", "POST", &uri, envelope.clone()).await
 }
 
-async fn register_flow(server: &Router, definition: Value) -> Value {
-    let (status, flow) = send(server, "POST", "/flows", Some("alice"), Some(definition)).await;
-    assert_eq!(status, StatusCode::CREATED, "{flow}");
-    flow
-}
-
-async fn export_all(server: &Router) -> Value {
-    let (status, envelope) = send(server, "GET", "/flows/export", Some("bob"), None).await;
-    assert_eq!(status, StatusCode::OK, "{envelope}");
+async fn export(router: &Router) -> Value {
+    let (status, envelope) = send(router, "admin", "GET", "/flows/export", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
     envelope
-}
-
-async fn import(server: &Router, uri: &str, envelope: Value) -> (StatusCode, Value) {
-    send(server, "POST", uri, Some("admin"), Some(envelope)).await
-}
-
-async fn trigger_run(server: &Router, flow_id: &str, trigger: &str, input: Value) -> Value {
-    let (status, run) = send(
-        server,
-        "POST",
-        &format!("/flows/{flow_id}/runs"),
-        Some("carol"),
-        Some(json!({ "trigger": trigger, "input": input })),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{run}");
-    run
-}
-
-/// The behavioral fingerprint of a run: everything the round-trip must
-/// preserve (ids and timestamps legitimately differ between engines).
-fn trace_fingerprint(run: &Value) -> Vec<Value> {
-    run["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|s| json!([s["node"], s["kind"], s["config"], s["outcome"]]))
-        .collect()
 }
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn exports_wrap_flows_in_the_versioned_envelope(pool: PgPool) {
-    let server = common::engine(pool).await;
-    register_flow(&server, invoice_flow()).await;
-    let flow = register_flow(&server, archive_flow()).await;
+    let stack = stack(pool).await;
+    let uri = stack.flow("alice", invoice_flow()).await;
+    let mut other = sequence(json!({}), &[set("a", "1")]);
+    other["name"] = json!("Archive sweep");
+    stack.flow("bob", other).await;
 
-    let envelope = export_all(&server).await;
+    let envelope = export(&app(stack.engine.clone())).await;
     assert_eq!(envelope["format"], "strata-flows");
-    assert_eq!(envelope["version"], 1);
-    let flows = envelope["flows"].as_array().unwrap();
-    assert_eq!(flows.len(), 2);
+    assert_eq!(envelope["version"], 2);
     // Deterministic order: by name.
-    assert_eq!(flows[0]["name"], "Archive sweep");
-    assert_eq!(flows[1]["name"], "Incoming invoices");
+    assert_eq!(envelope["flows"][0]["name"], "Archive sweep");
+    assert_eq!(envelope["flows"][1]["name"], "Incoming invoices");
+    // Only what defines the flow, nothing about this installation.
+    let keys: Vec<_> = envelope["flows"][0].as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["edges", "id", "name", "nodes", "owner"]);
 
-    // A single-flow export uses the same envelope shape.
-    let id = flow["id"].as_str().unwrap();
-    let (status, single) = send(
-        &server,
-        "GET",
-        &format!("/flows/{id}/export"),
-        Some("bob"),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(single["format"], "strata-flows");
-    assert_eq!(single["version"], 1);
-    assert_eq!(single["flows"].as_array().unwrap().len(), 1);
-    assert_eq!(single["flows"][0], flow);
+    // Everybody else gets what they may see.
+    let mine = stack.ok("alice", "GET", "/flows/export", Value::Null).await;
+    assert_eq!(mine["flows"].as_array().unwrap().len(), 1);
+    let single = stack
+        .ok("alice", "GET", &format!("{uri}/export"), Value::Null)
+        .await;
+    assert_eq!(single, mine);
 }
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn a_round_trip_preserves_definitions_and_behavior(pool: PgPool) {
-    // Engine A: the system being replaced.
-    let source = common::engine(pool.clone()).await;
-    let flow = register_flow(&source, invoice_flow()).await;
-    let flow_id = flow["id"].as_str().unwrap().to_owned();
-    register_flow(&source, archive_flow()).await;
-    let exported = export_all(&source).await;
+    let stack = stack(pool).await;
+    let uri = stack.flow("admin", invoice_flow()).await;
+    let source = app(stack.engine.clone());
+    let exported = export(&source).await;
 
-    // Engine B: a fresh installation.
-    let target = second_server(&pool).await;
-    let (status, report) = import(&target, "/flows/import", exported.clone()).await;
+    let pool = schema(&stack.pool, "second").await;
+    strata_workflow::MIGRATOR.run(&pool).await.unwrap();
+    let engine = stack.engine_on(pool);
+    let target = app(engine.clone());
+    let (status, report) = import(&target, "", &exported).await;
     assert_eq!(status, StatusCode::OK, "{report}");
-    assert_eq!(report["imported"].as_array().unwrap().len(), 2);
-    assert!(report["imported"].as_array().unwrap().contains(&flow["id"]));
+    assert_eq!(report["imported"], json!([exported["flows"][0]["id"]]));
+    assert_eq!(export(&target).await, exported);
 
-    // Ids are preserved: the flow is addressable under its original id,
-    // and re-exporting yields the identical document.
-    let (status, fetched) = send(
-        &target,
-        "GET",
-        &format!("/flows/{flow_id}"),
-        Some("bob"),
-        None,
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(fetched, flow);
-    assert_eq!(export_all(&target).await, exported);
+    // Nothing acts on documents until somebody takes the flow on.
+    let (_, flow) = send(&target, "admin", "GET", &uri, Value::Null).await;
+    assert_eq!(flow["enabled"], false);
+    assert_eq!(flow["responsible"], Value::Null);
+    let on = format!("{uri}/enabled");
+    let (status, flow) = send(&target, "admin", "PUT", &on, json!(true)).await;
+    assert_eq!(status, StatusCode::OK, "{flow}");
+    assert_eq!(flow["responsible"], "admin");
 
-    // Identical behavior: same trigger, same input, same trace on both
-    // engines — including the condition's decision on each branch.
-    for input in [json!({"amount": 5000}), json!({"amount": 20})] {
-        let original = trigger_run(&source, &flow_id, "upload", input.clone()).await;
-        let reimported = trigger_run(&target, &flow_id, "upload", input).await;
-        assert_eq!(original["status"], reimported["status"]);
-        assert_eq!(trace_fingerprint(&original), trace_fingerprint(&reimported));
+    for amount in [5000, 20] {
+        let mut traces = Vec::new();
+        for (router, engine) in [(&source, &stack.engine), (&target, &engine)] {
+            let id = stack.document("admin", json!({ "title": "bill" })).await;
+            let body = json!({ "trigger": "start", "document": id, "input": { "amount": amount } });
+            let (status, run) = send(router, "admin", "POST", &format!("{uri}/runs"), body).await;
+            assert_eq!(status, StatusCode::CREATED, "{run}");
+            run_until_idle(engine).await.unwrap();
+            let run = format!("/runs/{}", run["id"].as_str().unwrap());
+            let (_, run) = send(router, "admin", "GET", &run, Value::Null).await;
+            assert_eq!(run["status"], "completed");
+            let trace = run["trace"].as_array().unwrap();
+            let steps = trace.iter();
+            traces.push(
+                steps
+                    .map(|s| json!([s["node"], s["kind"], s["config"], s["outcome"]]))
+                    .collect::<Vec<_>>(),
+            );
+        }
+        assert_eq!(traces[0], traces[1]);
     }
+}
+
+/// What engines wrote before there were settings that mean something.
+#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
+async fn exports_of_version_1_stay_importable(pool: PgPool) {
+    let stack = stack(pool).await;
+    let id = "11111111-1111-4111-8111-111111111111";
+    let envelope = json!({ "format": "strata-flows", "version": 1, "flows": [{
+        "id": id, "name": "Old", "owner": "accounting",
+        "nodes": [
+            { "id": "upload", "kind": "trigger", "config": { "source": "capture" } },
+            { "id": "file", "kind": "step", "config": { "action": "move", "target": "x/" } }
+        ],
+        "edges": [{ "from": "upload", "to": "file" }]
+    }] });
+    let router = app(stack.engine.clone());
+    let (status, report) = import(&router, "", &envelope).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["imported"], json!([id]));
+    // It says what to correct before the flow can be switched on.
+    assert_eq!(report["problems"][id].as_array().unwrap().len(), 2);
+    let on = format!("/flows/{id}/enabled");
+    let (status, _) = stack.send("admin", "PUT", &on, json!(true)).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn imports_reject_foreign_formats_and_unknown_versions(pool: PgPool) {
-    let server = common::engine(pool).await;
-
-    let (status, body) = import(
-        &server,
-        "/flows/import",
-        json!({ "format": "acme-flows", "version": 1, "flows": [] }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body["error"].as_str().unwrap().contains("acme-flows"));
-
-    let (status, body) = import(
-        &server,
-        "/flows/import",
-        json!({ "format": "strata-flows", "version": 99, "flows": [] }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body["error"].as_str().unwrap().contains("version"));
+    let stack = stack(pool).await;
+    let router = app(stack.engine.clone());
+    for (format, version, hint) in [
+        ("acme-flows", 1, "acme-flows"),
+        ("strata-flows", 99, "version"),
+        ("strata-flows", 0, "version"),
+    ] {
+        let envelope = json!({ "format": format, "version": version, "flows": [] });
+        let (status, body) = import(&router, "", &envelope).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body["error"].as_str().unwrap().contains(hint));
+    }
+    let (status, _) = stack
+        .send("alice", "POST", "/flows/import", json!({}))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 }
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
-async fn a_broken_flow_rejects_the_whole_import(pool: PgPool) {
-    let source = common::engine(pool.clone()).await;
-    register_flow(&source, invoice_flow()).await;
-    let mut envelope = export_all(&source).await;
+async fn a_broken_or_repeated_flow_rejects_the_whole_import(pool: PgPool) {
+    let stack = stack(pool).await;
+    stack.flow("alice", invoice_flow()).await;
+    let exported = export(&app(stack.engine.clone())).await;
+    let target = second(&stack).await;
 
-    // Corrupt the payload: a second flow with a dangling edge.
-    envelope["flows"].as_array_mut().unwrap().push(json!({
-        "id": uuid::Uuid::nil(),
-        "name": "broken",
-        "owner": "qa",
-        "nodes": [ { "id": "start", "kind": "trigger" } ],
-        "edges": [ { "from": "start", "to": "nowhere" } ]
-    }));
-
-    let target = second_server(&pool).await;
-    let (status, body) = import(&target, "/flows/import", envelope).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body["error"].as_str().unwrap().contains("nowhere"));
-
-    // All-or-nothing: the valid flow was not imported either.
-    let (_, all) = send(&target, "GET", "/flows", Some("bob"), None).await;
-    assert_eq!(all.as_array().unwrap().len(), 0);
-}
-
-#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
-async fn duplicate_ids_within_one_envelope_are_rejected(pool: PgPool) {
-    let source = common::engine(pool.clone()).await;
-    register_flow(&source, invoice_flow()).await;
-    let mut envelope = export_all(&source).await;
-    let twin = envelope["flows"][0].clone();
-    envelope["flows"].as_array_mut().unwrap().push(twin);
-
-    let (status, body) = import(&second_server(&pool).await, "/flows/import", envelope).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body["error"].as_str().unwrap().contains("more than once"));
+    let broken = json!({
+        "id": uuid::Uuid::nil(), "name": "broken", "owner": "qa",
+        "nodes": [{ "id": "start", "kind": "trigger" }],
+        "edges": [{ "from": "start", "to": "nowhere" }]
+    });
+    for (flow, hint) in [
+        (broken, "nowhere"),
+        (exported["flows"][0].clone(), "more than once"),
+    ] {
+        let mut envelope = exported.clone();
+        envelope["flows"].as_array_mut().unwrap().push(flow);
+        let (status, body) = import(&target, "", &envelope).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(body["error"].as_str().unwrap().contains(hint));
+    }
+    let (_, all) = send(&target, "admin", "GET", "/flows", Value::Null).await;
+    assert_eq!(all, json!([]));
 }
 
 #[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
 async fn conflicting_imports_fail_replace_or_skip_explicitly(pool: PgPool) {
-    let server = common::engine(pool).await;
-    register_flow(&server, invoice_flow()).await;
-    let mut envelope = export_all(&server).await;
+    let stack = stack(pool).await;
+    let uri = stack.flow("alice", invoice_flow()).await;
+    let router = app(stack.engine.clone());
+    let mut envelope = export(&router).await;
+    let id = envelope["flows"][0]["id"].clone();
 
-    // Default: a conflicting id rejects the import and changes nothing.
-    let (status, body) = import(&server, "/flows/import", envelope.clone()).await;
+    let (status, body) = import(&router, "", &envelope).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert!(body["error"].as_str().unwrap().contains("on_conflict"));
 
-    // Skip: the existing definition wins.
+    // What is the same already stays as it is.
+    let (_, report) = import(&router, "?on_conflict=replace", &envelope).await;
+    assert_eq!(report["skipped"], json!([id]));
+    let flow = stack.ok("alice", "GET", &uri, Value::Null).await;
+    assert_eq!(flow["enabled"], true);
+
     envelope["flows"][0]["name"] = json!("Incoming invoices v2");
-    let (status, report) =
-        import(&server, "/flows/import?on_conflict=skip", envelope.clone()).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(report["skipped"].as_array().unwrap().len(), 1);
-    assert_eq!(report["imported"].as_array().unwrap().len(), 0);
-    let (_, all) = send(&server, "GET", "/flows", Some("bob"), None).await;
-    assert_eq!(all[0]["name"], "Incoming invoices");
+    let (_, report) = import(&router, "?on_conflict=skip", &envelope).await;
+    assert_eq!(report["skipped"], json!([id]));
+    let flow = stack.ok("alice", "GET", &uri, Value::Null).await;
+    assert_eq!(flow["name"], "Incoming invoices");
 
-    // Replace: the imported definition wins.
-    let (status, report) = import(&server, "/flows/import?on_conflict=replace", envelope).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(report["replaced"].as_array().unwrap().len(), 1);
-    let (_, all) = send(&server, "GET", "/flows", Some("bob"), None).await;
-    assert_eq!(all[0]["name"], "Incoming invoices v2");
-}
+    let (_, report) = import(&router, "?on_conflict=replace", &envelope).await;
+    assert_eq!(report["replaced"], json!([id]));
+    let flow = stack.ok("alice", "GET", &uri, Value::Null).await;
+    assert_eq!(flow["name"], "Incoming invoices v2");
+    assert_eq!(flow["version"], 2);
+    assert_eq!(flow["enabled"], false);
+    assert_eq!(flow["responsible"], Value::Null);
 
-#[sqlx::test(migrator = "strata_workflow::MIGRATOR")]
-async fn export_and_import_require_identity(pool: PgPool) {
-    let server = common::engine(pool).await;
-    for (method, uri) in [
-        ("GET", "/flows/export"),
-        ("POST", "/flows/import"),
-        ("GET", &*format!("/flows/{}/export", uuid::Uuid::nil())),
-    ] {
-        let (status, _) = send(&server, method, uri, None, None).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {uri}");
-    }
+    // A deleted flow can be brought back from an export.
+    stack.ok("alice", "DELETE", &uri, Value::Null).await;
+    let (status, report) = import(&router, "", &envelope).await;
+    assert_eq!(status, StatusCode::OK, "{report}");
+    assert_eq!(report["imported"], json!([id]));
+    let flow = stack.ok("admin", "GET", &uri, Value::Null).await;
+    assert_eq!(flow["version"], 3);
 }
