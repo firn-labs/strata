@@ -111,6 +111,78 @@ Afterwards:
 - Flows go on from where they were. A message or a call to another system that already went
   out may go out a second time.
 
+## Upgrade
+
+Strata upgrades its database by itself when a new version starts. There is no way back
+from that except a backup, so make one first, with the version that is still running:
+
+```bash
+docker compose exec server strata-server backup
+git pull                                # or check out the version you want
+docker compose up -d --build
+docker compose logs server workflow     # both should say "listening"
+```
+
+**From 0.5 or 0.6**, which have no `backup` command yet, the new version makes the backup.
+It does not change the database while doing so:
+
+```bash
+git pull
+docker compose build
+docker compose stop proxy frontend workflow server
+docker compose run --rm server backup
+docker compose up -d
+```
+
+After an upgrade from 0.5, all flows are off, because they did nothing before. Somebody has
+to look at them, take responsibility, and switch them on.
+
+The page *Operations* shows which version is running.
+
+**If it does not work.** A step of the upgrade that fails leaves nothing of itself behind,
+and the log says which one it was. The installation does not start, but nothing is lost.
+
+**Going back.** An older version does not start with a newer database. To go
+back to 0.7 or later, check out that version, and restore the backup it made with
+`--replace`. To go back to an older one, which cannot restore backups itself, put in the
+database and the files of the backup by hand, with the services stopped:
+
+```bash
+docker compose cp database.dump database:/tmp/      # from the directory of the backup
+docker compose exec database psql -U strata \
+  -c 'DROP SCHEMA IF EXISTS strata_workflow, strata_server CASCADE'
+docker compose exec database pg_restore -U strata -d strata --no-owner /tmp/database.dump
+```
+
+The files are still there, because upgrades do not touch them.
+
+## Export
+
+A backup is for Strata, an export is for everything else: a ZIP file with all documents,
+versions, details, and flows, readable without Strata. See
+[export-format.md](export-format.md).
+
+```bash
+docker compose exec server strata-server export
+docker compose cp server:/var/backups/strata/export-20270102T140110Z.zip .
+```
+
+It contains every document, including confidential ones, not encrypted. Delete it from the
+server when you have it; the schedule for backups does not do that.
+
+## The page *Operations*
+
+Administrators find there what needs attention: no or an old backup, failed texts and
+e-mails, little space, a workflow engine that does not answer. `GET /operations` returns the
+same for monitoring, with the API token of an administrator.
+
+Documents without searchable text are listed there, too. Administrators see the titles of
+those they have access to, and how many others there are.
+
+**Retention periods.** Every hour, Strata looks for archived documents whose retention period
+is over, and tells their owners. That never deletes anything. Documents are deleted by people,
+or by `POST /retention/sweep` where the retention plan says so; nothing calls that by itself.
+
 ## Without Compose
 
 The same commands work wherever `strata-server` runs, with the same environment as the
