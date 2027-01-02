@@ -65,12 +65,14 @@ mod documents;
 mod dossiers;
 mod error;
 mod events;
+pub mod export;
 mod extraction;
 mod folders;
 mod identity;
 mod login;
 mod mail;
 mod notifications;
+mod operations;
 mod outbound;
 mod password;
 mod placement;
@@ -88,6 +90,7 @@ pub use identity::WORKFLOW_USER;
 pub use mail::{MailConfig, MailEncryption, MailLanguage, send_mails, send_next_mail};
 pub use placement::StorageBackend;
 pub use recognition::{Recognizer, Tesseract, recognize_next, recognize_texts};
+pub use retention::{check_deadlines, check_once as check_deadlines_once};
 pub use sso::SsoConfig;
 
 use std::sync::{Arc, OnceLock};
@@ -331,6 +334,7 @@ pub fn app(state: std::sync::Arc<AppState>) -> Router {
                 .patch(folders::relocate)
                 .delete(folders::delete),
         )
+        .route("/folders/{id}/export", get(export::folder))
         .route("/folders/{id}/access", put(folders::set_access))
         .route("/folders/{id}/doc-types", put(folders::set_doc_types))
         .route(
@@ -412,6 +416,10 @@ pub fn app(state: std::sync::Arc<AppState>) -> Router {
             get(notifications::list).post(notifications::send),
         )
         .route("/notifications/read", post(notifications::mark_read))
+        .route("/operations", get(operations::show))
+        .route("/operations/texts", get(operations::textless))
+        .route("/operations/texts/retry", post(operations::retry_texts))
+        .route("/operations/mails/retry", post(operations::retry_mails))
         .route("/connections", get(connections::list))
         .route(
             "/connections/{name}",

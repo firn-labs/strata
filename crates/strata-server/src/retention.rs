@@ -7,6 +7,10 @@
 //! `GET`/`PUT /retention/plan`, mirroring the status policy: plain data,
 //! reviewable when legal requirements change.
 //!
+//! Every hour, the server itself looks for deadlines that have passed and
+//! tells the responsible persons (`check_deadlines`). That never deletes
+//! anything, whatever the plan says.
+//!
 //! Deletion: `DELETE /documents/{id}` is blocked while the deadline lies in
 //! the future. Expired deadlines are acted on by `POST /retention/sweep` —
 //! deliberately an API call rather than a built-in timer, so the workflow
@@ -17,6 +21,7 @@
 //! queryable deletion history (PRESERVE-08).
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -229,7 +234,8 @@ pub async fn sweep(
         for id in candidates {
             // One transaction each: a document that cannot be destroyed now
             // must not undo the others. It stays, and the next sweep retries.
-            if let Err(error) = expire(&state, &actor, DocumentId(id), &mut outcome).await {
+            let id = DocumentId(id);
+            if let Err(error) = expire(&state, &actor, id, true, &mut outcome).await {
                 tracing::error!(%id, %error, "sweep could not act on an expired document");
             }
         }
@@ -247,11 +253,62 @@ pub async fn sweep(
     .await
 }
 
+/// How often the server looks for deadlines that have passed.
+const INTERVAL: Duration = Duration::from_secs(60 * 60);
+
+/// Who the audit trail names for that.
+const ACTOR: &str = "retention";
+
+/// Look for deadlines that have passed, for as long as the server runs.
+pub async fn check_deadlines(state: Arc<AppState>) {
+    loop {
+        match check_once(&state).await {
+            Ok(0) => {}
+            Ok(notified) => tracing::info!(notified, "told people about expired deadlines"),
+            Err(error) => tracing::error!(%error, "cannot look for expired deadlines"),
+        }
+        tokio::time::sleep(INTERVAL).await;
+    }
+}
+
+/// Tell the responsible persons about documents whose deadline has passed,
+/// each of them once (PRESERVE-07). Deletes nothing: also where the plan
+/// says `auto_delete`, that takes a `POST /retention/sweep`. Returns how many
+/// documents were new.
+pub async fn check_once(state: &AppState) -> Result<usize, ApiError> {
+    let expired: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT id FROM documents d
+         WHERE (retention ->> 'delete_after')::timestamptz <= now()
+           AND status IN ('archived', 'deletable')
+           AND NOT EXISTS (SELECT 1 FROM retention_notifications n WHERE n.document = d.id)
+         ORDER BY created_at, id",
+    )
+    .fetch_all(&state.pool)
+    .await?;
+    let actor = Actor {
+        user: ACTOR.into(),
+        ..Actor::default()
+    };
+    let mut outcome = SweepOutcome {
+        deleted: Vec::new(),
+        notified: Vec::new(),
+    };
+    for id in expired {
+        let id = DocumentId(id);
+        if let Err(error) = expire(state, &actor, id, false, &mut outcome).await {
+            tracing::error!(%id, %error, "cannot tell about an expired deadline");
+        }
+    }
+    Ok(outcome.notified.len())
+}
+
 /// Do what the plan says about one document, if its deadline has passed.
+/// Unless it `may_delete`, somebody is told instead.
 async fn expire(
     state: &AppState,
     actor: &Actor,
     id: DocumentId,
+    may_delete: bool,
     outcome: &mut SweepOutcome,
 ) -> Result<(), ApiError> {
     let now = strata_db::now();
@@ -278,13 +335,13 @@ async fn expire(
         .map(|rule| rule.on_expiry)
         .unwrap_or(ExpiryAction::NotifyResponsible);
     match action {
-        ExpiryAction::AutoDelete => {
+        ExpiryAction::AutoDelete if may_delete => {
             let trigger = DeletionTrigger::RetentionExpiry;
             let certificate = destroy(state, &mut tx, record, actor, trigger, now).await?;
             tx.commit().await?;
             outcome.deleted.push(certificate);
         }
-        ExpiryAction::NotifyResponsible => {
+        ExpiryAction::AutoDelete | ExpiryAction::NotifyResponsible => {
             let notification = RetentionNotification {
                 document: id,
                 title: record.title.clone(),

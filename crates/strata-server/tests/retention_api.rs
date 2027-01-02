@@ -544,3 +544,38 @@ async fn deleting_a_document_purges_its_dossier_references(pool: PgPool) {
     .await;
     assert_eq!(dossier["entries"], json!([]));
 }
+
+#[sqlx::test(migrator = "strata_server::MIGRATOR")]
+async fn the_server_tells_about_deadlines_and_deletes_nothing(pool: PgPool) {
+    let state = AppState::new(pool.clone());
+    let server = server(pool).await;
+    let plan = json!([{ "doc_type": "log", "retain_for_days": 0, "on_expiry": "auto_delete" }]);
+    let admin = Some(("admin", ""));
+    send(&server, "PUT", "/retention/plan", admin, Some(plan)).await;
+    let body = json!({ "title": "access log", "doc_type": "log" });
+    let log = create_document(&server, "alice", body).await;
+    let other = create_document(&server, "alice", json!({ "title": "still needed" })).await;
+    advance(&server, "alice", &log, "archived").await;
+    advance(&server, "alice", &other, "archived").await;
+    set_deadline(&server, "alice", &other, "2099-01-01T00:00:00Z").await;
+
+    assert_eq!(
+        strata_server::check_deadlines_once(&state).await.unwrap(),
+        1
+    );
+    // Once is enough.
+    assert_eq!(
+        strata_server::check_deadlines_once(&state).await.unwrap(),
+        0
+    );
+    let alice = Some(("alice", ""));
+    let (status, _) = send(&server, "GET", &format!("/documents/{log}"), alice, None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, told) = send(&server, "GET", "/notifications", alice, None).await;
+    assert_eq!(told["notifications"].as_array().unwrap().len(), 1, "{told}");
+    assert_eq!(told["notifications"][0]["document"]["id"], log);
+
+    // The sweep still does what the plan says.
+    let (_, outcome) = send(&server, "POST", "/retention/sweep", admin, None).await;
+    assert_eq!(outcome["deleted"][0]["document"], log);
+}

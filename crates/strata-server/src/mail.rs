@@ -176,6 +176,10 @@ pub async fn send_next_mail(state: &AppState) -> Result<bool, ApiError> {
     if due.mail_attempts >= MAX_ATTEMPTS {
         tracing::error!(notification = due.id, %error, "giving up on an e-mail");
         finish(state, due.id, None).await?;
+        sqlx::query("UPDATE notifications SET mail_failed = TRUE WHERE id = $1")
+            .bind(due.id)
+            .execute(&state.pool)
+            .await?;
     } else {
         tracing::warn!(notification = due.id, %error, "an e-mail could not be sent");
         let minutes = 2_i64.pow(due.mail_attempts.unsigned_abs()).min(8 * 60);

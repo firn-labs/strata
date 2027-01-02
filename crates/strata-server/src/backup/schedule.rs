@@ -7,7 +7,9 @@ use anyhow::Context;
 use jiff::civil::Time;
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
-use serde_json::json;
+use serde::Serialize;
+use serde_json::{Value, json};
+use sqlx::PgConnection;
 
 use super::{Backup, Backups};
 use crate::AppState;
@@ -25,6 +27,13 @@ pub struct Schedule {
     keep: usize,
 }
 
+#[derive(Serialize)]
+pub struct ScheduleView {
+    pub at: String,
+    pub time_zone: String,
+    pub keep: usize,
+}
+
 impl Schedule {
     /// `at` such as `02:30`, in a time zone such as `Europe/Berlin`.
     pub fn new(at: &str, time_zone: &str, keep: usize) -> anyhow::Result<Self> {
@@ -34,6 +43,14 @@ impl Schedule {
             time_zone: TimeZone::get(time_zone).context("not a time zone such as Europe/Berlin")?,
             keep,
         })
+    }
+
+    pub fn view(&self) -> ScheduleView {
+        ScheduleView {
+            at: self.at.strftime("%H:%M").to_string(),
+            time_zone: self.time_zone.iana_name().unwrap_or("UTC").to_owned(),
+            keep: self.keep,
+        }
     }
 
     /// The last time before `now` at which there should have been a backup.
@@ -136,6 +153,14 @@ async fn remember_failure(state: &AppState, reason: Option<&str>) -> Result<(), 
         .execute(&state.pool)
         .await?;
     Ok(())
+}
+
+/// When and why the schedule last failed, unless a backup worked since.
+pub(crate) async fn failure(conn: &mut PgConnection) -> Result<Option<Value>, sqlx::Error> {
+    sqlx::query_scalar("SELECT value FROM settings WHERE key = $1")
+        .bind(FAILURE)
+        .fetch_optional(conn)
+        .await
 }
 
 #[cfg(test)]
