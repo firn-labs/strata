@@ -146,6 +146,51 @@ export interface Connection {
 	secrets?: string[];
 }
 
+/** How the installation is doing. */
+export interface Operations {
+	version: string;
+	database: { version: string; bytes: number };
+	storage: {
+		name: string;
+		files: number;
+		bytes: number;
+		free: number | null;
+		available: boolean;
+	}[];
+	documents: number;
+	backups: {
+		directory: string;
+		schedule: { at: string; time_zone: string; keep: number } | null;
+		count: number;
+		last: {
+			name: string;
+			created_at: string;
+			scheduled: boolean;
+			documents: number;
+			bytes: number;
+			problems: number;
+		} | null;
+		failure: { at: string; reason: string } | null;
+		unreadable: boolean;
+	} | null;
+	texts: {
+		waiting: number;
+		failed: number;
+		empty: number;
+		unsupported: number;
+		recognition: boolean;
+	};
+	mails: { configured: boolean; waiting: number; failed: number };
+	retention: { expired: number };
+}
+
+/** Documents that cannot be found by what they say. */
+export interface Textless {
+	documents: { id: string; title: string; text: 'failed' | 'empty' | 'unsupported' }[];
+	/** How many there are besides. */
+	others: number;
+}
+
 export interface Notification {
 	id: number;
 	kind: 'message' | 'task' | 'task_overdue' | 'task_escalated' | 'retention';
@@ -324,6 +369,11 @@ export const api = {
 	) => send<Connection>('PUT', `/connections/${part(name)}`, body),
 	deleteConnection: (name: string) => send<void>('DELETE', `/connections/${part(name)}`),
 
+	operations: (fetch?: Fetch) => get<Operations>('/operations', fetch),
+	textless: (fetch?: Fetch) => get<Textless>('/operations/texts', fetch),
+	retryTexts: () => send<{ retried: number }>('POST', '/operations/texts/retry'),
+	retryMails: () => send<{ retried: number }>('POST', '/operations/mails/retry'),
+
 	/** Newest first; `before` is the last one of the page before. */
 	notifications: (page: { limit: number; before?: number }, fetch?: Fetch) =>
 		get<{ unread: number; notifications: Notification[] }>(`/notifications?${query(page)}`, fetch),
@@ -375,6 +425,11 @@ export const api = {
 
 export function contentUrl(id: string, version: number): string {
 	return `/api/documents/${id}/versions/${version}/content`;
+}
+
+/** A ZIP file with what we may view in the folder and below. */
+export function folderExportUrl(id: string): string {
+	return `/api/folders/${id}/export`;
 }
 
 /**

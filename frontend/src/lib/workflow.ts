@@ -261,3 +261,8 @@ export const workflow = {
 	decide: (id: string, decision: Decision, comment?: string) =>
 		send<Task>('POST', `/tasks/${id}/decision`, { decision, comment: comment || undefined })
 };
+
+/** Fails if the engine is not there. */
+export async function engineVersion(fetch?: Fetch): Promise<string> {
+	return (await get<{ version: string }>('/healthz', fetch)).version;
+}

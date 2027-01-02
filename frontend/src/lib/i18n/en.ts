@@ -95,7 +95,7 @@ export const en = {
 		},
 		afterwards: [
 			'Keep a copy of the operator key outside this machine. Without it, encrypted documents are lost, even with a backup.',
-			'Set up regular backups. Nothing is backed up until you do.',
+			'Set up regular backups. Nothing is backed up until you do. The page “Operations” shows the state.',
 			'Before others use Strata over the network, put HTTPS in front of it.'
 		],
 		group: 'Name of a group',
@@ -151,6 +151,7 @@ export const en = {
 		notifications: 'Notifications',
 		flows: 'Flows',
 		connections: 'Connections',
+		operations: 'Operations',
 		expand: (name: string) => `Show folders in ${name}`,
 		collapse: (name: string) => `Hide folders in ${name}`,
 		skip: 'Skip to content'
@@ -173,6 +174,8 @@ export const en = {
 		topLevel: 'Top level',
 		closed: 'A new folder at the top level is closed to everybody else until you give them access.',
 		change: 'Rename or move',
+		export: 'Export folder',
+		exporting: 'The export is being downloaded. It contains what you may view in this folder.',
 		remove: 'Delete folder',
 		removeText: (name: string) => `Delete the folder “${name}”? This works only while it is empty.`,
 		notEmpty: 'The folder still contains something, perhaps documents you cannot see.',
@@ -839,6 +842,82 @@ export const en = {
 		},
 		toTask: 'Decide',
 		hidden: 'About a document that you may not view'
+	},
+
+	operations: {
+		title: 'Operations',
+		refresh: 'Refresh',
+		attention: 'This needs attention',
+		allWell: 'Everything is running, and there is a recent backup.',
+		concerns: {
+			storageUnavailable: 'The storage for files does not answer. Documents cannot be opened.',
+			backupsUnreadable: 'The directory for backups cannot be read.',
+			backupFailed: 'The last scheduled backup failed.',
+			noBackup: 'There is no backup yet. Make one now; docs/operations.md says how.',
+			backupOld: 'The last backup is too old.',
+			backupIncomplete:
+				'The last backup is incomplete, because stored files are missing or damaged. “verify” names them.',
+			storageFull: 'There is little space left.',
+			engineMissing: 'The workflow engine does not answer. Flows are not running.',
+			versionsDiffer: 'Server and workflow engine have different versions. Upgrade both.',
+			textsFailed: 'Some documents could not be read for the search.',
+			mailsFailed: 'E-mails could not be sent.',
+			retentionExpired:
+				'There are documents whose retention period is over. Those responsible have been told.'
+		},
+		backups: 'Backup',
+		lastBackup: 'Last backup',
+		never: 'None yet',
+		documents: (n: number) => count(n, 'document', 'documents'),
+		failure: 'Last failure',
+		schedule: 'Schedule',
+		daily: (at: string, zone: string) => `Every day at ${at} (${zone})`,
+		keep: (n: number) => `The newest ${n} are kept.`,
+		noSchedule: 'No automatic backup',
+		noScheduleHint: 'The operator sets STRATA_BACKUP_AT for that.',
+		stored: 'Backups there are',
+		keyHint:
+			'The operator key is not part of a backup. Without it, encrypted documents cannot be restored: keep a copy somewhere else.',
+		work: 'In the background',
+		texts: 'Reading texts for the search',
+		mails: 'E-mails',
+		retention: 'Retention periods',
+		workState: (waiting: number, failed: number) =>
+			waiting || failed ? `${waiting} waiting, ${failed} failed` : 'Nothing waiting',
+		noRecognition: 'Scans are not read: text recognition is not set up.',
+		noMails: 'No mail server is set up.',
+		expired: (n: number) =>
+			n ? `${count(n, 'document', 'documents')} past the deadline` : 'Nothing due',
+		retentionHint:
+			'Strata checks this every hour and tells those responsible. It does not delete anything by itself.',
+		retryTexts: 'Read failed documents again',
+		retryMails: 'Send failed e-mails again',
+		retrying: 'This runs in the background now.',
+		textless: 'Documents without searchable text',
+		textlessHint: 'They are found by title and details only, not by what they say.',
+		document: 'Document',
+		reason: 'Why',
+		reasons: {
+			failed: 'Could not be read',
+			empty: 'Has no text that could be recognized',
+			unsupported: 'File format cannot be read'
+		},
+		others: (n: number) =>
+			n === 1
+				? 'One more that is not listed here, for example because you have no access.'
+				: `${n} more that are not listed here, for example because you have no access.`,
+		storage: 'Storage',
+		documentCount: 'Documents',
+		files: (name: string) => `Files (${name})`,
+		used: (files: string, size: string) => `${files} files, ${size}`,
+		free: (size: string) => `${size} free`,
+		unavailable: 'Does not answer',
+		database: 'Database',
+		version: 'Version',
+		server: 'Server',
+		engine: 'Workflow engine',
+		noEngine: 'Does not answer',
+		upgradeHint: 'Before an upgrade, make a backup. The steps are in docs/operations.md.'
 	},
 
 	connections: {
