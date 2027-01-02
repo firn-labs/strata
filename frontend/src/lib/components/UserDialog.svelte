@@ -29,6 +29,7 @@
 
 	let name = $state(before?.name ?? '');
 	let displayName = $state(before?.display_name ?? '');
+	let email = $state(before?.email ?? '');
 	let password = $state('');
 	let administrator = $state(before?.administrator ?? false);
 	let disabled = $state(before?.disabled ?? false);
@@ -43,6 +44,8 @@
 			display_name: displayName.trim() || undefined,
 			password: password || undefined,
 			administrator,
+			// Empty removes an address, but a new account starts without one.
+			email: before ? email.trim() : email.trim() || undefined,
 			sso_subject:
 				subject.trim() && subject.trim() !== before?.sso_subject ? subject.trim() : undefined
 		};
@@ -97,6 +100,11 @@
 			maxlength="200"
 			required={!!before}
 		/>
+	</label>
+	<label class="label">
+		<span>{t.email} <span class="hint">({i18n.t.optional})</span></span>
+		<input class="field" type="email" bind:value={email} autocomplete="off" maxlength="254" />
+		<span class="hint">{t.emailHint}</span>
 	</label>
 	<label class="label">
 		{before ? t.newPassword : t.password}

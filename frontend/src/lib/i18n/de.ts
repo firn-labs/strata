@@ -72,13 +72,17 @@ export const de: Messages = {
 
 	nav: {
 		folders: 'Ordner',
-		open: 'Ordner anzeigen',
-		close: 'Ordner ausblenden',
+		open: 'Menü anzeigen',
+		close: 'Menü ausblenden',
 		unfiled: 'Ohne Ordner',
 		types: 'Dokumenttypen',
 		search: 'Suche',
 		users: 'Benutzer und Gruppen',
 		account: 'Dein Konto',
+		tasks: 'Deine Aufgaben',
+		notifications: 'Mitteilungen',
+		flows: 'Abläufe',
+		connections: 'Verbindungen',
 		expand: (name) => `Ordner in ${name} anzeigen`,
 		collapse: (name) => `Ordner in ${name} ausblenden`,
 		skip: 'Zum Inhalt springen'
@@ -213,7 +217,7 @@ export const de: Messages = {
 		textState: {
 			pending: 'Der Text wird gerade gelesen',
 			stored: 'Möglich',
-			empty: 'Nicht möglich: Die Datei enthält keinen Text, vielleicht ist sie ein Scan',
+			empty: 'Nicht möglich: Die Datei enthält keinen Text, oder er ließ sich nicht erkennen',
 			unsupported: 'Nicht möglich bei diesem Dateiformat',
 			failed: 'Nicht möglich: Die Datei ließ sich nicht lesen'
 		},
@@ -246,6 +250,7 @@ export const de: Messages = {
 		},
 		reopen: 'Wieder in Gebrauch nehmen',
 		keep: 'Freigabe zurücknehmen',
+		startFlow: 'Ablauf starten',
 		consequence: {
 			in_use: 'Alle mit Zugriff auf den Ordner können das Dokument sehen.',
 			archived: 'Das Dokument lässt sich weiter lesen, aber nicht mehr ändern.',
@@ -338,12 +343,471 @@ export const de: Messages = {
 		found: (n) => count(n, 'Dokument gefunden', 'Dokumente gefunden'),
 		none: 'Nichts gefunden.',
 		noneHint:
-			'Versuche es mit weniger oder kürzeren Wörtern. Gescannte Seiten ohne Text findet die Suche nur über Titel und Angaben.',
+			'Versuche es mit weniger oder kürzeren Wörtern. Was sich auf Scans und Fotos nicht erkennen ließ, findet die Suche nur über Titel und Angaben.',
 		years: 'Nach Jahr eingrenzen',
 		pages: 'Weitere Treffer',
 		page: (n, of) => `Seite ${n} von ${of}`,
 		previous: 'Vorige',
 		next: 'Nächste'
+	},
+
+	flows: {
+		title: 'Abläufe',
+		intro:
+			'Ein Ablauf erledigt von selbst, was du sonst von Hand tust: zum Beispiel eine Freigabe einholen und das Dokument danach ablegen.',
+		none: 'Es gibt noch keine Abläufe, die du benutzen darfst.',
+		create: 'Neuer Ablauf',
+		import: 'Abläufe importieren',
+		exportAll: 'Alle exportieren',
+		column: { name: 'Ablauf', state: 'Zustand', rights: 'Nutzt die Rechte von' },
+		on: 'Ein',
+		off: 'Aus',
+		needsWork: 'Muss korrigiert werden',
+		didNotStart: 'Nicht gestartet',
+		nobody: 'niemandem',
+		templates: {
+			title: 'Was soll der Ablauf tun?',
+			empty: { name: 'Etwas Eigenes', text: 'Beginne mit einem leeren Ablauf.' },
+			approval: {
+				name: 'Große Beträge freigeben lassen',
+				text: 'Holt eine Freigabe ein, wenn ein Betrag über einer Grenze liegt, und verschiebt das Dokument dann.',
+				instructions: 'Dürfen wir das bezahlen?',
+				rejected: 'Eine Rechnung wurde nicht freigegeben.'
+			},
+			review: {
+				name: 'Ein Dokument prüfen lassen',
+				text: 'Du startest ihn selbst. Jemand gibt das Dokument frei, danach wird es archiviert.',
+				instructions: 'Ist das so richtig?',
+				rejected: 'Ein Dokument wurde nicht freigegeben.'
+			},
+			inbox: {
+				name: 'Neues im Ordner melden',
+				text: 'Sagt einer Gruppe Bescheid, wenn in einem Ordner ein Dokument dazukommt.',
+				message: 'Es gibt ein neues Dokument.'
+			},
+			reminder: {
+				name: 'Regelmäßig erinnern',
+				text: 'Sagt Leuten etwas, zum Beispiel jeden Montag.',
+				message: 'Bitte sieh den Eingang durch.'
+			}
+		},
+		editor: {
+			newTitle: 'Neuer Ablauf',
+			name: 'Name des Ablaufs',
+			save: 'Speichern',
+			saved: 'Ablauf gespeichert.',
+			unsaved: 'Noch nicht gespeichert',
+			leave: 'Deine Änderungen am Ablauf sind nicht gespeichert. Trotzdem verlassen?',
+			turnOn: 'Einschalten',
+			turnOff: 'Ausschalten',
+			saveAndTurnOn: 'Speichern und einschalten',
+			turnedOn: 'Der Ablauf ist eingeschaltet.',
+			turnedOff: 'Der Ablauf ist aus. Was schon läuft, läuft weiter.',
+			start: 'Jetzt starten',
+			runs: 'Durchläufe',
+			access: 'Zugriff',
+			export: 'Exportieren',
+			remove: 'Ablauf löschen',
+			removeText: (name) => `Den Ablauf „${name}“ löschen? Was davon noch läuft, wird abgebrochen.`,
+			view: 'Ansicht',
+			picture: 'Bild',
+			list: 'Liste',
+			readOnly: 'Du darfst diesen Ablauf starten, aber nicht ändern.',
+			rights: (name) =>
+				`Der Ablauf nutzt die Rechte von ${name}. Wenn du änderst, was er tut, nutzt er ab dann deine.`,
+			rightsOwn: 'Der Ablauf nutzt deine Rechte.',
+			rightsNew: 'Der Ablauf wird deine Rechte nutzen. Er kann nichts, was du nicht selbst darfst.',
+			rightsNobody: 'Für diesen Ablauf ist niemand verantwortlich, deshalb kann er nichts tun.',
+			takeOver: 'Meine Rechte nutzen',
+			takenOver: 'Der Ablauf nutzt jetzt deine Rechte.',
+			problems: (n) => (n === 1 ? 'Eine Sache fehlt noch' : `${n} Sachen fehlen noch`),
+			hints: 'Sieh dir das noch an',
+			triggerProblem: (time) => `Am ${time} ist der Ablauf nicht gestartet:`,
+			conflict: 'Inzwischen hat jemand anders gespeichert',
+			conflictText: (name) =>
+				`${name} hat diesen Ablauf gespeichert, während du ihn offen hattest. Du kannst dir diese Fassung ansehen, dann sind deine Änderungen weg. Oder du speicherst deine als neueste.`,
+			conflictLoad: 'Andere Fassung ansehen',
+			conflictSave: 'Meine trotzdem speichern',
+			zoomIn: 'Vergrößern',
+			zoomOut: 'Verkleinern',
+			fit: 'Alles zeigen',
+			zoom: 'Größe des Bilds'
+		},
+		node: {
+			settings: 'Einstellungen',
+			remove: 'Schritt entfernen',
+			next: 'Wie geht es weiter?',
+			nothing: 'Gar nicht, dieser Weg endet hier.',
+			add: 'Schritt hinzufügen',
+			addAfter: (title, exit) =>
+				exit
+					? `Schritt nach „${title}“ hinzufügen, wenn ${exit}`
+					: `Schritt nach „${title}“ hinzufügen`,
+			addTitle: 'Was soll als Nächstes passieren?',
+			addStart: 'Weiteren Start hinzufügen',
+			existing: 'Oder weiter mit einem Schritt, den es schon gibt',
+			cut: (title) => `Nicht mit „${title}“ weitermachen`,
+			goTo: (title) => `„${title}“ zeigen`,
+			incomplete: 'unvollständig'
+		},
+		exit: { true: 'Ja', false: 'Nein', approved: 'Freigegeben', rejected: 'Abgelehnt' },
+		kinds: {
+			approval: { name: 'Freigabe einholen', text: 'Jemand gibt frei oder lehnt ab.' },
+			condition: { name: 'Etwas prüfen', text: 'Je nach Antwort geht es anders weiter.' },
+			move: { name: 'Verschieben', text: 'Legt das Dokument in einen anderen Ordner.' },
+			set_metadata: { name: 'Angaben eintragen', text: 'Setzt oder leert Angaben des Dokuments.' },
+			change_status: { name: 'Status ändern', text: 'Zum Beispiel auf „Archiviert“.' },
+			notify: { name: 'Bescheid sagen', text: 'Schickt Personen oder Gruppen eine Mitteilung.' },
+			call: { name: 'Anderes System fragen', text: 'Ruft ein System auf, das verbunden ist.' }
+		},
+		trigger: {
+			question: 'Wann geht es los?',
+			manual: 'Wenn jemand ihn startet',
+			filed: 'Wenn ein Dokument abgelegt wird',
+			status_changed: 'Wenn sich der Status ändert',
+			schedule: 'Zu bestimmten Zeiten',
+			manualHint: 'Das können alle, die den Ablauf starten dürfen, hier oder bei einem Dokument.',
+			filedHint:
+				'Entwürfe anderer starten ihn nicht, weil die sonst noch niemand sehen kann. Um auch die zu erfassen, wähle „Wenn sich der Status ändert“ auf „In Gebrauch“.',
+			folder: 'In welchem Ordner?',
+			anyFolder: 'Egal in welchem',
+			subfolders: 'Auch in den Ordnern darin',
+			type: 'Welcher Typ?',
+			anyType: 'Egal welcher',
+			from: 'Von',
+			to: 'Auf',
+			anyStatus: 'Egal welcher',
+			at: 'Uhrzeit',
+			days: 'An welchen Tagen?',
+			daily: 'Jeden Tag',
+			weekly: 'An bestimmten Wochentagen',
+			monthly: 'An bestimmten Tagen im Monat',
+			monthlyHint: 'In kürzeren Monaten zählt der letzte Tag.',
+			zone: 'Zeitzone',
+			about: 'Worum geht es?',
+			once: 'Um kein Dokument, er läuft nur einmal',
+			each: 'Um jedes Dokument in einem Ordner',
+			filter: 'Nur die, auf die dieser Filter passt',
+			filterHint: 'Geschrieben wie in der Such-Schnittstelle, zum Beispiel status:draft'
+		},
+		weekdays: {
+			monday: 'Montag',
+			tuesday: 'Dienstag',
+			wednesday: 'Mittwoch',
+			thursday: 'Donnerstag',
+			friday: 'Freitag',
+			saturday: 'Samstag',
+			sunday: 'Sonntag'
+		},
+		words: {
+			in: (folder) => `in ${folder}`,
+			anywhere: 'egal in welchem Ordner',
+			into: (folder) => `nach ${folder}`,
+			become: (status) => `auf „${status}“`,
+			was: (status) => `von „${status}“`,
+			at: (days, time) => `${days}, ${time} Uhr`,
+			monthDays: (days) => `am ${days.join('., ')}. des Monats`,
+			each: (folder) => `für jedes Dokument in ${folder}`,
+			cleared: 'leer',
+			or: (names) =>
+				names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} oder ${names.at(-1)}`,
+			and: (names) =>
+				names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} und ${names.at(-1)}`,
+			by: (names) => `von ${names}`,
+			within: (days) => (days === 1 ? 'innerhalb eines Tages' : `innerhalb von ${days} Tagen`),
+			open: 'noch offen'
+		},
+		folder: 'Ordner',
+		choose: 'Bitte wählen',
+		gone: (name) => `${name} (nicht verfügbar)`,
+		people: {
+			who: 'Wem?',
+			assignees: 'Wer entscheidet?',
+			assigneesHint:
+				'Die erste Antwort zählt. Zugriff auf das Dokument müssen sie selbst haben, den bekommen sie hierdurch nicht.',
+			add: 'Person oder Gruppe hinzufügen',
+			none: 'Noch niemand'
+		},
+		approval: {
+			instructions: 'Was sollen sie entscheiden?',
+			due: 'Wie viele Tage haben sie Zeit?',
+			dueHint: 'Leer lassen, wenn es nicht eilt.',
+			escalate: 'Wer darf danach auch entscheiden?'
+		},
+		details: {
+			intro: 'Andere Angaben bleiben, wie sie sind.',
+			detail: 'Angabe',
+			value: 'Neuer Wert',
+			clear: 'Diese Angabe leeren',
+			add: 'Weitere Angabe',
+			other: 'Andere Angabe …',
+			otherName: 'Ihr Name',
+			insert: 'Wert einsetzen',
+			insertHint: 'Die Lücke wird gefüllt, wenn der Ablauf läuft.'
+		},
+		status: { to: 'Neuer Status', comment: 'Kommentar für den Verlauf' },
+		notify: {
+			text: 'Text',
+			hint: 'Wer das Dokument sehen darf, bekommt es verlinkt. Schreib hier nichts hinein, was nicht alle davon wissen sollen.'
+		},
+		call: {
+			connection: 'System',
+			none: 'Es gibt keine Verbindung, die du nutzen darfst. Wer Strata verwaltet, kann eine einrichten.',
+			method: 'Was soll es tun?',
+			methods: {
+				get: 'Etwas nachsehen (GET)',
+				post: 'Etwas senden (POST)',
+				put: 'Etwas ersetzen (PUT)',
+				patch: 'Etwas ändern (PATCH)',
+				delete: 'Etwas löschen (DELETE)'
+			},
+			path: 'Adresse innerhalb des Systems',
+			pathHint: (url) => `Kommt hinter ${url}`,
+			body: 'Was gesendet wird',
+			bodyHint: 'Mit den Namen, die das andere System erwartet.',
+			bodyOther:
+				'Dieser Inhalt ist zu verschachtelt, um ihn hier zu bearbeiten. Er bleibt, wie er ist.',
+			key: 'Name',
+			value: 'Wert',
+			add: 'Wert hinzufügen',
+			save: 'Aus der Antwort merken',
+			saveHint:
+				'Gemerkte Werte lassen sich in späteren Schritten nutzen. Die Stelle schreibst du wie terms.0.limit: Namen und Positionen, mit Punkten getrennt.',
+			saveName: 'Merken als',
+			savePlace: 'Stelle in der Antwort',
+			addSave: 'Wert merken'
+		},
+		condition: {
+			field: 'Was wird geprüft?',
+			basics: 'Dokument',
+			kept: 'Gemerkte Werte',
+			operator: 'Wie?',
+			value: 'Womit?',
+			missing:
+				'Fehlt diese Angabe im Dokument, hält der Ablauf an. Wenn das vorkommen kann, prüfe vorher, ob sie „ausgefüllt ist“.',
+			operators: {
+				equals: 'ist',
+				not_equals: 'ist nicht',
+				greater_than: 'ist größer als',
+				at_least: 'ist mindestens',
+				less_than: 'ist kleiner als',
+				at_most: 'ist höchstens',
+				exists: 'ist ausgefüllt'
+			},
+			dates: {
+				equals: 'ist am',
+				not_equals: 'ist nicht am',
+				greater_than: 'ist nach dem',
+				at_least: 'ist am oder nach dem',
+				less_than: 'ist vor dem',
+				at_most: 'ist am oder vor dem',
+				exists: 'ist ausgefüllt'
+			}
+		},
+		fields: {
+			title: 'Titel',
+			owner: 'Besitzer',
+			doc_type: 'Typ',
+			team: 'Team',
+			folder: 'Ordner',
+			status: 'Status',
+			document: 'Kennung des Dokuments'
+		},
+		keptValue: (name) => `Gemerkter Wert „${name}“`,
+		problem: {
+			name: 'Der Ablauf braucht einen Namen.',
+			noTrigger: 'Der Ablauf braucht einen Start.',
+			time: 'Wähle eine Uhrzeit.',
+			folder: 'Wähle einen Ordner.',
+			values: 'Wähle, welche Angaben eingetragen werden.',
+			people: 'Wähle mindestens eine Person oder Gruppe.',
+			text: 'Schreib, was du mitteilen willst.',
+			connection: 'Wähle ein System.',
+			path: 'Die Adresse muss mit „/“ beginnen.',
+			keep: 'Um einen Wert zu merken, braucht er einen Namen aus Buchstaben und Ziffern und seine Stelle in der Antwort.',
+			keyless: 'Jeder Wert braucht einen Namen.',
+			field: 'Wähle, was geprüft wird.',
+			value: 'Gib an, womit verglichen wird.',
+			comparable: 'Größer oder kleiner können nur Zahlen und Daten sein.',
+			gap: 'Eine Lücke in doppelten geschweiften Klammern hat einen Namen, den es nicht gibt.',
+			unknownFolder: 'Diesen Ordner gibt es nicht, oder du hast keinen Zugriff darauf.',
+			unknownType: 'Diesen Dokumenttyp gibt es nicht mehr.',
+			unknownPerson: 'Jemand hiervon hat kein Konto mehr, oder die Gruppe gibt es nicht mehr.',
+			unreachable: 'Hierher führt kein Weg, also passiert das nie.',
+			noStep: 'Nach diesem Start passiert noch nichts.',
+			noDocument:
+				'Bei diesem Start geht es um kein Dokument, ein späterer Schritt braucht aber eins.'
+		},
+		startDialog: {
+			title: (name) => `„${name}“ starten`,
+			pick: 'Ablauf starten',
+			which: 'Welchen Ablauf?',
+			none: 'Es gibt keinen Ablauf, den du von Hand starten könntest.',
+			trigger: 'Wo soll er beginnen?',
+			document: 'Für welches Dokument?',
+			without: 'Ohne Dokument',
+			search: 'Dokument suchen',
+			searchHint: 'Wörter aus dem Titel oder dem Inhalt',
+			noHits: 'Nichts gefunden.',
+			action: 'Starten',
+			started: 'Der Ablauf läuft.'
+		},
+		accessDialog: {
+			title: (name) => `Zugriff auf „${name}“`,
+			run: 'Wer darf ihn starten und seine Durchläufe sehen?',
+			edit: 'Wer darf ihn auch ändern?',
+			hint: 'Was ein Ablauf über ein Dokument verrät, sehen nur die, die das Dokument sehen dürfen.',
+			losing: 'Damit kannst du den Ablauf selbst nicht mehr ändern.'
+		},
+		importDialog: {
+			file: 'Exportierte Datei',
+			conflict: 'Wenn es einen Ablauf schon gibt',
+			fail: 'Nichts importieren',
+			skip: 'Den vorhandenen behalten',
+			replace: 'Den vorhandenen ersetzen',
+			note: 'Importierte Abläufe sind aus, bis du sie dir angesehen hast.',
+			unreadable: 'Das ist keine Datei mit exportierten Abläufen.',
+			exists: 'Mindestens einen dieser Abläufe gibt es schon. Wähle, was mit ihm passieren soll.',
+			done: (n) => (n === 1 ? 'Ein Ablauf importiert.' : `${n} Abläufe importiert.`)
+		}
+	},
+
+	runs: {
+		title: (name) => `Durchläufe von „${name}“`,
+		none: 'Dieser Ablauf ist noch nie gelaufen.',
+		noneLike: 'Solche Durchläufe gibt es nicht.',
+		all: 'Alle',
+		column: { started: 'Gestartet', by: 'Von', state: 'Zustand', steps: 'Schritte' },
+		schedule: 'Zeitplan',
+		older: 'Ältere Durchläufe',
+		status: {
+			running: 'Läuft',
+			waiting: 'Wartet auf eine Entscheidung',
+			completed: 'Fertig',
+			failed: 'Angehalten',
+			canceled: 'Abgebrochen'
+		},
+		runTitle: (time) => `Durchlauf vom ${time}`,
+		back: 'Alle Durchläufe',
+		document: 'Dokument',
+		noDocument: 'Es geht um kein Dokument',
+		withheld:
+			'Du siehst, welche Schritte es gab, aber nicht das Dokument und was darüber bekannt ist, weil du es nicht ansehen darfst.',
+		rights: 'Nutzt die Rechte von',
+		steps: 'Was passiert ist',
+		cancel: 'Durchlauf abbrechen',
+		cancelText: 'Diesen Durchlauf anhalten? Was er schon getan hat, bleibt so.',
+		next: 'Der nächste Schritt ist in Arbeit.',
+		waiting: (names, n) =>
+			n === 1
+				? `Es geht weiter, sobald ${names} entscheidet.`
+				: `Es geht weiter, sobald jemand davon entscheidet: ${names}.`,
+		retry: (attempts, time) =>
+			`Der nächste Schritt hat bisher ${attempts === 1 ? 'einmal' : `${attempts}-mal`} nicht geklappt. Um ${time} Uhr wird er noch einmal versucht.`,
+		did: {
+			triggered: 'Gestartet',
+			executed: 'Erledigt',
+			already: 'War schon so',
+			answered: (status) => `Das andere System hat mit ${status} geantwortet`,
+			approved: (name) => `Freigegeben von ${name}`,
+			rejected: (name) => `Abgelehnt von ${name}`,
+			failed: 'Das hat nicht geklappt',
+			decided: (answer, field, value) => `${answer}: ${field} ist ${value}`,
+			decidedMissing: (answer, field) => `${answer}: ${field} ist nicht ausgefüllt`
+		},
+		reasons: {
+			missing: (field) =>
+				`${field} ist nicht ausgefüllt. Ergänze die Angabe und starte den Ablauf noch einmal, oder lass ihn vorher prüfen, ob sie ausgefüllt ist.`,
+			compare: (field) =>
+				`${field} ist weder eine Zahl noch ein Datum, das sich vergleichen lässt.`,
+			noDocument: 'Dieser Schritt braucht ein Dokument, aber in diesem Durchlauf geht es um keins.',
+			gone: 'Das Dokument gibt es nicht mehr, oder die Person, deren Rechte der Ablauf nutzt, darf es nicht mehr sehen.',
+			person:
+				'Die Person, deren Rechte der Ablauf nutzt, hat kein aktives Konto mehr. Jemand anders muss den Ablauf übernehmen.',
+			nobody: 'Für den Ablauf ist niemand verantwortlich.',
+			unreachable: 'Der Server ist gerade nicht erreichbar.',
+			other: (status) => `Das andere System hat abgelehnt und mit ${status} geantwortet.`,
+			connection: 'Die Verbindung zum anderen System funktioniert gerade nicht.',
+			details: 'Dem Dokument fehlen Angaben, die sein Typ oder der Ordner verlangt.',
+			types: 'Der Ordner nimmt keine Dokumente dieses Typs.',
+			server: (text) => `Der Server sagt: ${text}`
+		}
+	},
+
+	tasks: {
+		title: 'Deine Aufgaben',
+		none: 'Niemand wartet auf dich.',
+		noneHint: 'Hier findest du, was Abläufe dich entscheiden lassen.',
+		due: (date) => `Bis ${date}`,
+		overdue: (date) => `Überfällig seit ${date}`,
+		since: (date) => `Seit ${date}`,
+		question: 'Freigabe',
+		from: (flow) => `Gefragt vom Ablauf „${flow}“`,
+		comment: 'Kommentar',
+		commentHint: 'Lesen können ihn alle, die diesen Durchlauf und das Dokument sehen dürfen.',
+		approve: 'Freigeben',
+		reject: 'Ablehnen',
+		approved: 'Du hast freigegeben.',
+		rejected: 'Du hast abgelehnt.',
+		tooLate: 'Jemand anders war schneller, oder der Durchlauf wurde abgebrochen.',
+		closed: {
+			approved: (name, time) => `${name} hat am ${time} freigegeben.`,
+			rejected: (name, time) => `${name} hat am ${time} abgelehnt.`,
+			canceled: 'Der Durchlauf wurde abgebrochen, es gibt nichts mehr zu entscheiden.'
+		},
+		noDocument: 'Hier geht es um kein Dokument.',
+		noAccess:
+			'Du darfst das Dokument nicht ansehen. Bitte jemanden, der den Ordner verwaltet, um Zugriff, bevor du entscheidest.',
+		toDocument: 'Dokument öffnen',
+		count: (n) => count(n, 'Aufgabe', 'Aufgaben')
+	},
+
+	notifications: {
+		title: 'Mitteilungen',
+		none: 'Es gibt nichts Neues.',
+		readAll: 'Alle als gelesen markieren',
+		unread: 'Neu',
+		count: (n) => `${n} neu`,
+		older: 'Ältere',
+		kind: {
+			message: (subject) => subject,
+			task: (subject) => `Deine Entscheidung ist gefragt: ${subject}`,
+			task_overdue: (subject) => `Deine Entscheidung ist überfällig: ${subject}`,
+			task_escalated: (subject) => `Überfällig, und jetzt darfst auch du entscheiden: ${subject}`,
+			retention: (subject) => `Eine Aufbewahrungsfrist endet: ${subject}`
+		},
+		toTask: 'Entscheiden',
+		hidden: 'Zu einem Dokument, das du nicht ansehen darfst'
+	},
+
+	connections: {
+		title: 'Verbindungen',
+		intro:
+			'Abläufe können nur Systeme aufrufen, die hier eingerichtet sind. Womit Strata sich dort ausweist, wird verschlüsselt aufbewahrt, nur an diese Adresse gesendet und nie wieder angezeigt.',
+		none: 'Es gibt noch keine Verbindungen.',
+		create: 'Verbindung einrichten',
+		editTitle: (name) => `${name} bearbeiten`,
+		name: 'Name',
+		nameHint: 'Kleinbuchstaben ohne Umlaute, Ziffern, _ und -. Lässt sich später nicht ändern.',
+		url: 'Adresse',
+		urlHint: 'Zum Beispiel https://erp.example.org/api',
+		private: 'Liegt im internen Netz',
+		privateHint:
+			'Erlaubt auch unverschlüsselte Adressen. Nur für Systeme, denen du vertraust: Abläufe erreichen damit das Netz, in dem Strata steht.',
+		access: 'Wessen Abläufe dürfen sie nutzen?',
+		secrets: 'Geheimnisse',
+		secretsHint: 'Werden als Header mitgeschickt, zum Beispiel Authorization mit „Bearer …“.',
+		header: 'Header',
+		value: 'Wert',
+		stored: 'hinterlegt',
+		addSecret: 'Geheimnis hinzufügen',
+		moved:
+			'Die Adresse führt jetzt zu einem anderen System. Gib die Geheimnisse zur Sicherheit noch einmal ein.',
+		remove: 'Verbindung entfernen',
+		removeText: (name) =>
+			`„${name}“ entfernen? Abläufe, die sie nutzen, halten an dieser Stelle an.`,
+		exists: 'Eine Verbindung mit diesem Namen gibt es schon.',
+		column: { name: 'Name', url: 'Adresse', access: 'Für Abläufe von' }
 	},
 
 	users: {
@@ -365,6 +829,8 @@ export const de: Messages = {
 		newPasswordHint: 'Leer lassen, um es zu behalten. Ein neues meldet die Person überall ab.',
 		administratorField: 'Verwaltet Strata',
 		disabledField: 'Gesperrt: kann sich nicht anmelden und wird überall abgemeldet',
+		email: 'E-Mail',
+		emailHint: 'Für Mitteilungen, wenn ein Mailserver eingerichtet ist.',
 		ssoSubject: 'Kennung beim Anmeldedienst',
 		ssoHint: 'Der Wert „sub“ der Person, um ein bestehendes Konto zu verknüpfen.',
 		exists: 'Dieser Name ist vergeben.',

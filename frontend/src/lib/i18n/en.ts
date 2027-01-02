@@ -74,13 +74,17 @@ export const en = {
 
 	nav: {
 		folders: 'Folders',
-		open: 'Show folders',
-		close: 'Hide folders',
+		open: 'Show menu',
+		close: 'Hide menu',
 		unfiled: 'Without folder',
 		types: 'Document types',
 		search: 'Search',
 		users: 'Users and groups',
 		account: 'Your account',
+		tasks: 'Your tasks',
+		notifications: 'Notifications',
+		flows: 'Flows',
+		connections: 'Connections',
 		expand: (name: string) => `Show folders in ${name}`,
 		collapse: (name: string) => `Hide folders in ${name}`,
 		skip: 'Skip to content'
@@ -212,7 +216,7 @@ export const en = {
 		textState: {
 			pending: 'The text is being read',
 			stored: 'Possible',
-			empty: 'Not possible: the file has no text, perhaps it is a scan',
+			empty: 'Not possible: the file has no text, or it could not be recognized',
 			unsupported: 'Not possible with this file format',
 			failed: 'Not possible: the file could not be read'
 		},
@@ -244,6 +248,7 @@ export const en = {
 		} satisfies Record<Status, string>,
 		reopen: 'Put back in use',
 		keep: 'Withdraw release',
+		startFlow: 'Start a flow',
 		consequence: {
 			in_use: 'Everybody with access to its folder can see the document.',
 			archived: 'The document can still be read, but no longer changed.',
@@ -336,12 +341,465 @@ export const en = {
 		found: (n: number) => count(n, 'document found', 'documents found'),
 		none: 'Nothing found.',
 		noneHint:
-			'Try fewer or shorter words. Scanned pages without text are only found by title and details.',
+			'Try fewer or shorter words. Scans and photos with text that could not be recognized are only found by title and details.',
 		years: 'Narrow down by year',
 		pages: 'More results',
 		page: (n: number, of: number) => `Page ${n} of ${of}`,
 		previous: 'Previous',
 		next: 'Next'
+	},
+
+	flows: {
+		title: 'Flows',
+		intro:
+			'A flow does by itself what you would otherwise do by hand, for example asking for approval and then filing.',
+		none: 'There are no flows yet that you may use.',
+		create: 'New flow',
+		import: 'Import flows',
+		exportAll: 'Export all',
+		column: { name: 'Flow', state: 'State', rights: 'Uses the rights of' },
+		on: 'On',
+		off: 'Off',
+		needsWork: 'Has to be corrected',
+		didNotStart: 'Did not start',
+		nobody: 'nobody',
+		templates: {
+			title: 'What should the flow do?',
+			empty: { name: 'Something of my own', text: 'Start with an empty flow.' },
+			approval: {
+				name: 'Approve large amounts',
+				text: 'Asks for approval if an amount is over a limit, then moves the document.',
+				instructions: 'May we pay this?',
+				rejected: 'An invoice was not approved.'
+			},
+			review: {
+				name: 'Have a document checked',
+				text: 'You start it yourself. Somebody approves the document, and it is archived.',
+				instructions: 'Is this right?',
+				rejected: 'A document was not approved.'
+			},
+			inbox: {
+				name: 'Announce what comes in',
+				text: 'Tells a group when there is a new document in a folder.',
+				message: 'There is a new document.'
+			},
+			reminder: {
+				name: 'Send a reminder regularly',
+				text: 'Tells people something, every Monday for example.',
+				message: 'Please look through the inbox.'
+			}
+		},
+		editor: {
+			newTitle: 'New flow',
+			name: 'Name of the flow',
+			save: 'Save',
+			saved: 'Flow saved.',
+			unsaved: 'Not saved yet',
+			leave: 'Your changes to the flow are not saved. Leave anyway?',
+			turnOn: 'Switch on',
+			turnOff: 'Switch off',
+			saveAndTurnOn: 'Save and switch on',
+			turnedOn: 'The flow is on.',
+			turnedOff: 'The flow is off. Runs that have started go on.',
+			start: 'Start now',
+			runs: 'Runs',
+			access: 'Access',
+			export: 'Export',
+			remove: 'Delete flow',
+			removeText: (name: string) => `Delete the flow “${name}”? Its unfinished runs are canceled.`,
+			view: 'View',
+			picture: 'Diagram',
+			list: 'List',
+			readOnly: 'You may start this flow, but not change it.',
+			rights: (name: string) =>
+				`The flow uses the rights of ${name}. If you change what it does, it uses yours from then on.`,
+			rightsOwn: 'The flow uses your rights.',
+			rightsNew: 'The flow will use your rights. It can do nothing you cannot do yourself.',
+			rightsNobody: 'Nobody is responsible for this flow, so it cannot do anything.',
+			takeOver: 'Use my rights',
+			takenOver: 'The flow now uses your rights.',
+			problems: (n: number) =>
+				n === 1 ? 'One thing is still missing' : `${n} things are still missing`,
+			hints: 'Worth a look',
+			triggerProblem: (time: string) => `On ${time}, the flow did not start:`,
+			conflict: 'Somebody else has saved in the meantime',
+			conflictText: (name: string) =>
+				`${name} has saved this flow since you opened it. You can look at that version and lose your changes, or save yours as the newest one.`,
+			conflictLoad: 'Show the other version',
+			conflictSave: 'Save mine anyway',
+			zoomIn: 'Zoom in',
+			zoomOut: 'Zoom out',
+			fit: 'Show everything',
+			zoom: 'Size of the diagram'
+		},
+		node: {
+			settings: 'Settings',
+			remove: 'Remove step',
+			next: 'What comes next?',
+			nothing: 'Nothing, this way ends here.',
+			add: 'Add a step',
+			addAfter: (title: string, exit: string) =>
+				exit ? `Add a step after “${title}”, if ${exit}` : `Add a step after “${title}”`,
+			addTitle: 'What should happen next?',
+			addStart: 'Add another start',
+			existing: 'Or go on with a step that is already there',
+			cut: (title: string) => `Do not go on with “${title}”`,
+			goTo: (title: string) => `Show “${title}”`,
+			incomplete: 'incomplete'
+		},
+		exit: { true: 'Yes', false: 'No', approved: 'Approved', rejected: 'Rejected' },
+		kinds: {
+			approval: { name: 'Get approval', text: 'Somebody approves or rejects.' },
+			condition: { name: 'Check something', text: 'Goes on differently, depending on the answer.' },
+			move: { name: 'Move', text: 'Puts the document into another folder.' },
+			set_metadata: { name: 'Fill in details', text: 'Sets or clears details of the document.' },
+			change_status: { name: 'Change the status', text: 'For example to “Archived”.' },
+			notify: { name: 'Tell somebody', text: 'Sends people or groups a notification.' },
+			call: { name: 'Ask another system', text: 'Calls a system that is connected to Strata.' }
+		},
+		trigger: {
+			question: 'When does it start?',
+			manual: 'When somebody starts it',
+			filed: 'When a document is filed',
+			status_changed: 'When the status changes',
+			schedule: 'At certain times',
+			manualHint: 'Everybody who may start the flow can do that, here or at a document.',
+			filedHint:
+				'Drafts of other people do not start it, because nobody else can see them yet. To catch those as well, choose “When the status changes” to “In use”.',
+			folder: 'In which folder?',
+			anyFolder: 'Any folder',
+			subfolders: 'Also in the folders in it',
+			type: 'Which type?',
+			anyType: 'Any type',
+			from: 'From',
+			to: 'To',
+			anyStatus: 'Any status',
+			at: 'Time',
+			days: 'On which days?',
+			daily: 'Every day',
+			weekly: 'On certain weekdays',
+			monthly: 'On certain days of the month',
+			monthlyHint: 'In shorter months, the last day counts.',
+			zone: 'Time zone',
+			about: 'What is it about?',
+			once: 'No document, it runs just once',
+			each: 'Every document in a folder',
+			filter: 'Only those that match this filter',
+			filterHint: 'Written as in the search API, for example status:draft'
+		},
+		weekdays: {
+			monday: 'Monday',
+			tuesday: 'Tuesday',
+			wednesday: 'Wednesday',
+			thursday: 'Thursday',
+			friday: 'Friday',
+			saturday: 'Saturday',
+			sunday: 'Sunday'
+		},
+		words: {
+			in: (folder: string) => `in ${folder}`,
+			anywhere: 'in any folder',
+			into: (folder: string) => `to ${folder}`,
+			become: (status: string) => `to “${status}”`,
+			was: (status: string) => `from “${status}”`,
+			at: (days: string, time: string) => `${days}, ${time}`,
+			monthDays: (days: number[]) => `on day ${days.join(', ')} of the month`,
+			each: (folder: string) => `for every document in ${folder}`,
+			cleared: 'cleared',
+			or: (names: string[]) =>
+				names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} or ${names.at(-1)}`,
+			and: (names: string[]) =>
+				names.length < 2 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`,
+			by: (names: string) => `from ${names}`,
+			within: (days: number) => (days === 1 ? 'within a day' : `within ${days} days`),
+			open: 'still to be chosen'
+		},
+		folder: 'Folder',
+		choose: 'Please choose',
+		gone: (name: string) => `${name} (not available)`,
+		people: {
+			who: 'Who?',
+			assignees: 'Who decides?',
+			assigneesHint:
+				'The first answer counts. They need access to the document themselves, this does not give it to them.',
+			add: 'Add a person or group',
+			none: 'Nobody yet'
+		},
+		approval: {
+			instructions: 'What should they decide?',
+			due: 'How many days do they have?',
+			dueHint: 'Leave empty if there is no hurry.',
+			escalate: 'Who may decide as well after that?'
+		},
+		details: {
+			intro: 'Other details stay as they are.',
+			detail: 'Detail',
+			value: 'New value',
+			clear: 'Clear this detail',
+			add: 'Another detail',
+			other: 'Another detail …',
+			otherName: 'Its name',
+			insert: 'Insert a value',
+			insertHint: 'The gap is filled when the flow runs.'
+		},
+		status: { to: 'New status', comment: 'Comment for the history' },
+		notify: {
+			text: 'Text',
+			hint: 'The document is linked for everybody who may view it. Do not put anything here that not all of them should know.'
+		},
+		call: {
+			connection: 'System',
+			none: 'There is no connection that you may use. Administrators can set one up.',
+			method: 'What should it do?',
+			methods: {
+				get: 'Look something up (GET)',
+				post: 'Send something (POST)',
+				put: 'Replace something (PUT)',
+				patch: 'Change something (PATCH)',
+				delete: 'Delete something (DELETE)'
+			},
+			path: 'Address within the system',
+			pathHint: (url: string) => `Continues ${url}`,
+			body: 'What is sent',
+			bodyHint: 'Names as the other system expects them.',
+			bodyOther: 'This content is more complex than can be edited here. It is kept as it is.',
+			key: 'Name',
+			value: 'Value',
+			add: 'Add a value',
+			save: 'Keep from the answer',
+			saveHint:
+				'Kept values can be used in later steps. The place is written like terms.0.limit: names and positions, separated by dots.',
+			saveName: 'Keep as',
+			savePlace: 'Place in the answer',
+			addSave: 'Keep a value'
+		},
+		condition: {
+			field: 'What is checked?',
+			basics: 'Document',
+			kept: 'Kept values',
+			operator: 'How?',
+			value: 'With what?',
+			missing:
+				'If the document does not have this detail, the run stops. Check first whether it “is filled in” if that can happen.',
+			operators: {
+				equals: 'is',
+				not_equals: 'is not',
+				greater_than: 'is greater than',
+				at_least: 'is at least',
+				less_than: 'is less than',
+				at_most: 'is at most',
+				exists: 'is filled in'
+			},
+			dates: {
+				equals: 'is on',
+				not_equals: 'is not on',
+				greater_than: 'is after',
+				at_least: 'is on or after',
+				less_than: 'is before',
+				at_most: 'is on or before',
+				exists: 'is filled in'
+			}
+		},
+		fields: {
+			title: 'Title',
+			owner: 'Owner',
+			doc_type: 'Type',
+			team: 'Team',
+			folder: 'Folder',
+			status: 'Status',
+			document: 'ID of the document'
+		},
+		keptValue: (name: string) => `Kept value “${name}”`,
+		problem: {
+			name: 'The flow needs a name.',
+			noTrigger: 'The flow needs a start.',
+			time: 'Choose a time.',
+			folder: 'Choose a folder.',
+			values: 'Choose which details to fill in.',
+			people: 'Choose at least one person or group.',
+			text: 'Write what you want to tell them.',
+			connection: 'Choose a system.',
+			path: 'The address has to start with “/”.',
+			keep: 'To keep a value, give it a name of letters and digits, and its place in the answer.',
+			keyless: 'Every value needs a name.',
+			field: 'Choose what to check.',
+			value: 'Say what to compare it with.',
+			comparable: 'Only numbers and dates can be larger or smaller.',
+			gap: 'A gap in double braces has a name that does not exist.',
+			unknownFolder: 'This folder does not exist, or you have no access to it.',
+			unknownType: 'This document type no longer exists.',
+			unknownPerson: 'Somebody chosen here no longer has an account, or the group is gone.',
+			unreachable: 'Nothing leads here, so this never happens.',
+			noStep: 'Nothing happens after this start yet.',
+			noDocument: 'This start is not about a document, but a later step needs one.'
+		},
+		startDialog: {
+			title: (name: string) => `Start “${name}”`,
+			pick: 'Start a flow',
+			which: 'Which flow?',
+			none: 'There is no flow that you could start by hand.',
+			trigger: 'Where should it start?',
+			document: 'For which document?',
+			without: 'Without a document',
+			search: 'Search for a document',
+			searchHint: 'Words in its title or content',
+			noHits: 'Nothing found.',
+			action: 'Start',
+			started: 'The flow has started.'
+		},
+		accessDialog: {
+			title: (name: string) => `Access to “${name}”`,
+			run: 'Who may start it and see its runs?',
+			edit: 'Who may also change it?',
+			hint: 'What a flow shows about a document only appears for those who may view the document.',
+			losing: 'With this, you can no longer change the flow yourself.'
+		},
+		importDialog: {
+			file: 'Exported file',
+			conflict: 'If a flow is already there',
+			fail: 'Import nothing',
+			skip: 'Keep the one that is there',
+			replace: 'Replace it',
+			note: 'Imported flows are off until you have looked at them.',
+			unreadable: 'This is not a file with exported flows.',
+			exists: 'At least one of these flows is already there. Choose what should happen to it.',
+			done: (n: number) => (n === 1 ? 'One flow imported.' : `${n} flows imported.`)
+		}
+	},
+
+	runs: {
+		title: (name: string) => `Runs of “${name}”`,
+		none: 'This flow has not run yet.',
+		noneLike: 'There are no such runs.',
+		all: 'All',
+		column: { started: 'Started', by: 'By', state: 'State', steps: 'Steps' },
+		schedule: 'Schedule',
+		older: 'Older runs',
+		status: {
+			running: 'Running',
+			waiting: 'Waits for a decision',
+			completed: 'Done',
+			failed: 'Stopped',
+			canceled: 'Canceled'
+		},
+		runTitle: (time: string) => `Run of ${time}`,
+		back: 'All runs',
+		document: 'Document',
+		noDocument: 'Not about a document',
+		withheld:
+			'You see which steps were taken, but not the document or anything about it, because you may not view it.',
+		rights: 'Uses the rights of',
+		steps: 'What happened',
+		cancel: 'Cancel run',
+		cancelText: 'Stop this run? What it has done so far stays as it is.',
+		next: 'The next step is being worked on.',
+		waiting: (names: string, n: number) =>
+			n === 1
+				? `It goes on as soon as ${names} decides.`
+				: `It goes on as soon as one of them decides: ${names}.`,
+		retry: (attempts: number, time: string) =>
+			`The next step has not worked ${attempts === 1 ? 'once' : `${attempts} times`} so far. It is tried again at ${time}.`,
+		did: {
+			triggered: 'Started',
+			executed: 'Done',
+			already: 'Was already so',
+			answered: (status: string) => `The other system answered with ${status}`,
+			approved: (name: string) => `Approved by ${name}`,
+			rejected: (name: string) => `Rejected by ${name}`,
+			failed: 'This did not work',
+			decided: (answer: string, field: string, value: string) => `${answer}: ${field} is ${value}`,
+			decidedMissing: (answer: string, field: string) => `${answer}: ${field} is not filled in`
+		},
+		reasons: {
+			missing: (field: string) =>
+				`${field} is not filled in. Fill it in and start the flow again, or check first whether it is there.`,
+			compare: (field: string) => `${field} is neither a number nor a date that could be compared.`,
+			noDocument: 'This step needs a document, but the run is not about one.',
+			gone: 'The document is gone, or the person whose rights the flow uses may no longer view it.',
+			person:
+				'The person whose rights the flow uses no longer has an active account. Somebody else has to take the flow on.',
+			nobody: 'Nobody is responsible for the flow.',
+			unreachable: 'The server cannot be reached at the moment.',
+			other: (status: string) => `The other system refused and answered with ${status}.`,
+			connection: 'The connection to the other system does not work at the moment.',
+			details: 'The document lacks details that its type or the folder asks for.',
+			types: 'The folder does not take documents of this type.',
+			server: (text: string) => `The server said: ${text}`
+		}
+	},
+
+	tasks: {
+		title: 'Your tasks',
+		none: 'Nobody is waiting for you.',
+		noneHint: 'Here you find what flows ask you to decide.',
+		due: (date: string) => `By ${date}`,
+		overdue: (date: string) => `Overdue since ${date}`,
+		since: (date: string) => `Since ${date}`,
+		question: 'Approval',
+		from: (flow: string) => `Asked by the flow “${flow}”`,
+		comment: 'Comment',
+		commentHint: 'Everybody who may see this run and the document can read it.',
+		approve: 'Approve',
+		reject: 'Reject',
+		approved: 'You have approved.',
+		rejected: 'You have rejected.',
+		tooLate: 'Somebody else was faster, or the run has been canceled.',
+		closed: {
+			approved: (name: string, time: string) => `${name} approved on ${time}.`,
+			rejected: (name: string, time: string) => `${name} rejected on ${time}.`,
+			canceled: 'The run was canceled, so there is nothing to decide any more.'
+		},
+		noDocument: 'This is not about a document.',
+		noAccess:
+			'You may not view the document. Ask somebody who manages its folder for access before you decide.',
+		toDocument: 'Open document',
+		count: (n: number) => (n === 1 ? '1 task' : `${n} tasks`)
+	},
+
+	notifications: {
+		title: 'Notifications',
+		none: 'There is nothing new.',
+		readAll: 'Mark all as read',
+		unread: 'New',
+		count: (n: number) => `${n} new`,
+		older: 'Older',
+		kind: {
+			message: (subject: string) => subject,
+			task: (subject: string) => `Your decision is needed: ${subject}`,
+			task_overdue: (subject: string) => `Your decision is overdue: ${subject}`,
+			task_escalated: (subject: string) => `Overdue, and now you may decide as well: ${subject}`,
+			retention: (subject: string) => `A retention period ends: ${subject}`
+		},
+		toTask: 'Decide',
+		hidden: 'About a document that you may not view'
+	},
+
+	connections: {
+		title: 'Connections',
+		intro:
+			'Flows can only call systems that are set up here. What Strata identifies itself with is kept encrypted, is sent to this address only, and is never shown again.',
+		none: 'There are no connections yet.',
+		create: 'Set up connection',
+		editTitle: (name: string) => `Edit ${name}`,
+		name: 'Name',
+		nameHint: 'Lower-case letters, digits, _ and -. It cannot be changed later.',
+		url: 'Address',
+		urlHint: 'For example https://erp.example.org/api',
+		private: 'Is in the internal network',
+		privateHint:
+			'Also allows unencrypted addresses. Only for systems you trust: flows can then reach into the network that Strata is in.',
+		access: 'Whose flows may use it?',
+		secrets: 'Secrets',
+		secretsHint: 'Sent along as headers, for example Authorization with the value “Bearer …”.',
+		header: 'Header',
+		value: 'Value',
+		stored: 'stored',
+		addSecret: 'Add a secret',
+		moved: 'The address now leads to another system. For safety, enter the secrets again.',
+		remove: 'Remove connection',
+		removeText: (name: string) => `Remove “${name}”? Flows that use it stop at that step.`,
+		exists: 'There is already a connection with this name.',
+		column: { name: 'Name', url: 'Address', access: 'For flows of' }
 	},
 
 	users: {
@@ -363,6 +821,8 @@ export const en = {
 		newPasswordHint: 'Leave empty to keep it. A new one signs the person out everywhere.',
 		administratorField: 'Administers Strata',
 		disabledField: 'Disabled: cannot sign in and is signed out everywhere',
+		email: 'E-mail',
+		emailHint: 'For notifications, if a mail server is set up.',
 		ssoSubject: 'Identifier at the sign-in service',
 		ssoHint: 'The “sub” of the person, to link an existing account.',
 		exists: 'This name is taken.',

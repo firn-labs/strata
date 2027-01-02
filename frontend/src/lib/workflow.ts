@@ -35,7 +35,23 @@ export type StepConfig =
 	/** `null` removes a detail. */
 	| { action: 'set_metadata'; values: Record<string, string | null> }
 	| { action: 'move'; folder: string }
-	| { action: 'change_status'; to: Exclude<Status, 'draft'>; comment?: string };
+	| { action: 'change_status'; to: Exclude<Status, 'draft'>; comment?: string }
+	| { action: 'notify'; to: Somebody[]; text: string }
+	| {
+			action: 'call';
+			/** The name of one. */
+			connection: string;
+			method: CallMethod;
+			/** Continues the connection's address. */
+			path?: string;
+			/** JSON. Texts in it, and the path, may have gaps such as `{{meta.amount}}`. */
+			body?: unknown;
+			/** What to keep: its name as an input, and where it is in the answer. */
+			save?: Record<string, string>;
+	  };
+
+export type CallMethod = 'get' | 'post' | 'put' | 'patch' | 'delete';
+export type Somebody = Exclude<Trustee, 'anyone'>;
 
 export type Operator =
 	'equals' | 'not_equals' | 'greater_than' | 'at_least' | 'less_than' | 'at_most' | 'exists';
@@ -49,11 +65,11 @@ export type ConditionConfig = {
 );
 
 export interface ApprovalConfig {
-	assignees: Exclude<Trustee, 'anyone'>[];
+	assignees: Somebody[];
 	instructions?: string;
 	due_days?: number;
 	/** May decide as well once the task is overdue. Needs `due_days`. */
-	escalate_to?: Exclude<Trustee, 'anyone'>[];
+	escalate_to?: Somebody[];
 }
 
 export type FlowNode = { id: string } & (
@@ -130,7 +146,7 @@ export interface RunSummary {
 export type StepOutcome =
 	| { result: 'triggered' }
 	| { result: 'executed'; detail?: string }
-	| { result: 'decided'; branch: 'true' | 'false'; reason: string }
+	| { result: 'decided'; branch: 'true' | 'false'; reason: string; actual?: unknown }
 	| { result: 'answered'; branch: Decision; by: string; comment?: string }
 	| { result: 'failed'; error: string };
 
@@ -153,6 +169,8 @@ export interface Run extends RunSummary {
 	attempts: number;
 	last_error: string | null;
 	next_at: string | null;
+	/** Who may decide, while it waits for an approval. */
+	waiting_for: Trustee[];
 	trace: RunStep[];
 }
 

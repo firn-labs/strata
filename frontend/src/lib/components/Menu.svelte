@@ -1,7 +1,12 @@
 <script lang="ts">
 	import { i18n } from '#lib/i18n/index.svelte.ts';
 
-	let { items }: { items: { label: string; run: () => void; danger?: boolean }[] } = $props();
+	interface Props {
+		items: { label: string; run: () => void; danger?: boolean }[];
+		/** What is on the button, unless there is simply more. */
+		label?: string;
+	}
+	let { items, label }: Props = $props();
 
 	let open = $state(false);
 	let root: HTMLElement;
@@ -27,8 +32,14 @@
 	onfocusout={(event) =>
 		event.relatedTarget && !root.contains(event.relatedTarget as Node) && (open = false)}
 >
-	<button bind:this={button} class="btn" aria-expanded={open} onclick={() => (open = !open)}>
-		{i18n.t.more}
+	<button
+		bind:this={button}
+		type="button"
+		class="btn"
+		aria-expanded={open}
+		onclick={() => (open = !open)}
+	>
+		{label ?? i18n.t.more}
 		<span class="rotate-90">
 			<svg
 				aria-hidden="true"
@@ -45,11 +56,12 @@
 	</button>
 	{#if open}
 		<ul
-			class="absolute right-0 z-20 mt-1 min-w-56 rounded-md border border-line bg-white p-1 shadow-lg"
+			class="absolute right-0 z-20 mt-1 max-h-80 min-w-56 overflow-y-auto rounded-md border border-line bg-white p-1 shadow-lg"
 		>
 			{#each items as { label, run, danger } (label)}
 				<li>
 					<button
+						type="button"
 						class="min-h-11 w-full rounded px-3 text-left hover:bg-frost {danger
 							? 'text-alarm'
 							: ''}"

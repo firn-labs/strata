@@ -41,6 +41,13 @@ class I18n {
 		return new Intl.DateTimeFormat(this.locale, { dateStyle: 'medium' }).format(new Date(time));
 	}
 
+	/** Day and time. */
+	moment(time: string): string {
+		return new Intl.DateTimeFormat(this.locale, { dateStyle: 'medium', timeStyle: 'short' }).format(
+			new Date(time)
+		);
+	}
+
 	/** A field's value as people here write it. */
 	value(kind: FieldKind | undefined, value: string): string {
 		if (kind === 'boolean') return this.t.types.yesNo(value);
