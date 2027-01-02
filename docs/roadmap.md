@@ -94,14 +94,26 @@ body is more than names with texts can be imported, but not edited in the interf
 - An upgrade path: what to do before and after, and no older version on a newer
   database (OPS-03).
 - Full export of documents, metadata and flows in an open format (STORE-06).
-- A page for administrators that shows how the installation is doing.
+- A page for administrators that shows how the installation is doing, including the
+  documents whose text could not be read (CAPTURE-07, #37).
+- The server looks for expired retention deadlines by itself and tells those responsible.
+  It never deletes anything that way (PRESERVE-07, #50).
+
+Implemented; see [operations.md](operations.md) and [export-format.md](export-format.md).
 
 **Done when** a destroyed installation comes back from its backup with everything in it,
 and an installation of 0.5 is upgraded without loss.
 
 ### 0.8 — Ready to be handed over
 
-- Interface in English and German; accessibility review (OPS-06, ACCESS-04).
+- What the workflow builder still lacks:
+  - steps that classify, file into a dossier, and set a retention deadline, and a choice
+    whether a run goes on after a step failed (WORKFLOW-08, #23);
+  - deputies: whoever is away names somebody who decides in their place (WORKFLOW-04, #51);
+  - flows that ship with Strata, and Stirling PDF as a worked example of a connection
+    (WORKFLOW-09, WORKFLOW-10, #53).
+- Accessibility review, with a screen reader for the way from signing in to filing, and
+  automated checks in CI (ACCESS-04, #49).
 - Security review.
 - Published container images.
 - User and operator documentation (OPS-07).

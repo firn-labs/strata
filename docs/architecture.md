@@ -119,3 +119,11 @@ sidecars. A desktop companion app may come later; the server is the product.
 | 25 | Flows arrange themselves; definitions hold no positions | Nobody tidies up boxes, a flow looks the same to everybody, and imported ones need nothing extra |
 | 26 | The list is a full editor, not a fallback | Diagrams are hard to use by keyboard, by screen reader, and on a phone. Both show the same steps, so neither can lag behind |
 | 27 | The editor points out mistakes itself, the engine has the last word | People see what is missing while they work, in their language; only the engine's checks count |
+| 28 | Setting up needs a code from the server's log or configuration | Otherwise a new installation belongs to whoever opens it first |
+| 29 | `strata-server` makes the backups, with PostgreSQL's own tools | Only it knows which files belong to which moment of the database. What others would piece together from two tools does not fit together |
+| 30 | A backup never contains the operator key, and says so | Together they would open everything; an operator who thinks the key is in there would find out too late |
+| 31 | Backups are directories whose files are shared by hard links | A backup every night costs little, each one is complete, and ordinary tools can check and copy it |
+| 32 | Restoring replaces the database in one transaction, after everything was checked | It either works or changes nothing |
+| 33 | The complete export is a command on the server, not a button | Follows from 10: being an administrator must not be a way to every document |
+| 34 | The export reads the engine's schema through one view that is made for it | The export works while the engine is down, and the engine stays free to change its tables |
+| 35 | The server watches retention deadlines, but only tells people | Nobody should lose documents because time passed. Automatic deletion takes a deliberate call |

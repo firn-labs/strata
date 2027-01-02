@@ -211,6 +211,21 @@ well. `GET /events/status` has changes of status only, in the shape it always ha
 
 Who may run and edit a flow is decided by the flow's own access list.
 
+## Operations
+
+For administrators only.
+
+| Endpoint | |
+| --- | --- |
+| `GET /operations` | Version, database, storage, backups, and work in the background |
+| `GET /operations/texts` | Documents whose text could not be read: those the caller may view, and how many `others` there are |
+| `POST /operations/texts/retry` | Read those that failed again |
+| `POST /operations/mails/retry` | Send e-mails again that were given up |
+
+Backups, restoring, and the complete export are commands on the server, see
+[operations.md](operations.md). `GET /folders/{id}/export` is for everybody, see
+[export-format.md](export-format.md).
+
 ## Notifications
 
 | Endpoint | |
