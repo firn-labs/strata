@@ -42,7 +42,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 rustix = { version = "1", features = ["fs"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = "1.0.157"
 sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = [
     "json",
